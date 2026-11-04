@@ -1,0 +1,63 @@
+# ============================================================
+# FILE: .htaccess (letakkan di root folder jaya-material/)
+# Konfigurasi Apache: keamanan, redirect, URL rewriting
+# ============================================================
+
+# Aktifkan mod_rewrite
+Options -Indexes
+Options +FollowSymLinks
+
+# Karakter encoding default
+AddDefaultCharset UTF-8
+
+# Sembunyikan ekstensi .php (opsional, uncomment jika diinginkan)
+# RewriteEngine On
+# RewriteCond %{REQUEST_FILENAME} !-d
+# RewriteCond %{REQUEST_FILENAME}.php -f
+# RewriteRule ^(.+)$ $1.php [L,QSA]
+
+# Blokir akses ke folder sensitif
+<FilesMatch "\.(sql|log|env|git|htpasswd)$">
+    Order Allow,Deny
+    Deny from all
+</FilesMatch>
+
+# Blokir akses ke folder database dan config langsung
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^database/.*$ - [F,L]
+    RewriteRule ^config/.*$   - [F,L]
+
+    # ============================================================
+    # ROUTING GAMBAR: Alihkan uploads/ ke image.php (serve from DB)
+    # Agar semua <img src="uploads/..."> langsung mengambil dari
+    # tabel media_files tanpa mengubah HTML yang sudah ada.
+    # Fallback otomatis ke file fisik jika tidak ada di DB (di image.php).
+    # ============================================================
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^uploads/(.*\.(jpg|jpeg|png|webp|gif))$ image.php?file=$1 [L,QSA,NC]
+</IfModule>
+
+# Keamanan header HTTP
+<IfModule mod_headers.c>
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set X-XSS-Protection "1; mode=block"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>
+
+# Cache untuk aset statis (gambar, CSS, JS)
+<IfModule mod_expires.c>
+    ExpiresActive On
+    ExpiresByType image/jpg  "access plus 1 month"
+    ExpiresByType image/jpeg "access plus 1 month"
+    ExpiresByType image/png  "access plus 1 month"
+    ExpiresByType image/webp "access plus 1 month"
+    ExpiresByType text/css   "access plus 1 week"
+    ExpiresByType text/javascript "access plus 1 week"
+</IfModule>
+
+# Kompresi GZIP
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/html text/css text/javascript application/json
+</IfModule>

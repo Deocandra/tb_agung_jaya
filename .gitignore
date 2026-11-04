@@ -1,0 +1,56 @@
+# ============================================================
+# .gitignore untuk TB Agung Jaya (PHP & MySQL Project)
+# ============================================================
+
+# 1. Konfigurasi Rahasia & Environment
+.env
+.env.local
+.env.*.local
+.env.backup
+*.bak
+config/db.php.bak
+
+# 2. File Sistem Operasi
+Thumbs.db
+ehthumbs.db
+desktop.ini
+.DS_Store
+.Spotlight-V100
+.Trashes
+
+# 3. File Editor & IDE
+.idea/
+.vscode/
+*.sublime-project
+*.sublime-workspace
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# 4. Dependency (jika di masa depan menggunakan Composer)
+/vendor/
+
+# 5. Log & Cache
+*.log
+/cache/
+/tmp/
+
+# 6. Upload Dinamis
+# Abaikan semua bukti transfer (privasi pelanggan & transaksi)
+/uploads/bukti/*
+!/uploads/bukti/.gitkeep
+
+# Abaikan gambar produk tambahan/sampah baru, pertahankan 9 gambar produk bawaan & gitkeep
+/uploads/produk/*
+!/uploads/produk/.gitkeep
+!/uploads/produk/img_69e7150c6f2ef3.76046655.jpg
+!/uploads/produk/img_69e71515505a41.33812308.jpg
+!/uploads/produk/img_69e715217df279.30898762.jpg
+!/uploads/produk/img_69e7152b9fe105.00887472.jpeg
+!/uploads/produk/img_69e71535a85ba7.86682195.jpg
+!/uploads/produk/img_69e715479725b4.26621711.jpg
+!/uploads/produk/img_69e723e4127224.93861901.jpeg
+!/uploads/produk/img_69e72567520e78.92223435.jpeg
+!/uploads/produk/img_69e7622d7038f6.25546663.jpeg
+
