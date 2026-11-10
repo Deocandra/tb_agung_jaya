@@ -83,15 +83,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['simpan_produk'])) {
 
             // Log stok jika berubah
             if ($stokLama !== $data['stok']) {
+                $selisih = $data['stok'] - $stokLama;
                 $db->prepare(
                     'INSERT INTO log_stok (produk_id,tipe,jumlah,stok_sebelum,stok_sesudah,keterangan,admin_id)
                      VALUES (?,?,?,?,?,?,?)'
                 )->execute([
                     $produkId,
-                    $data['stok'] > $stokLama ? 'masuk' : 'koreksi',
-                    abs($data['stok'] - $stokLama),
+                    'koreksi',
+                    $selisih,
                     $stokLama, $data['stok'],
-                    'Koreksi stok oleh admin', $_SESSION['admin_id']
+                    'Koreksi stok oleh admin', $_SESSION['admin_id'] ?? null
                 ]);
             }
             $sukses = 'Produk berhasil diperbarui.';
