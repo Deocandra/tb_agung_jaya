@@ -10,6 +10,16 @@ Options +FollowSymLinks
 # Karakter encoding default
 AddDefaultCharset UTF-8
 
+# ============================================================
+# Halaman Error Kustom (Statis, ramah pengguna, tanpa dependensi DB)
+# Disesuaikan dengan base URL proyek (/tb_agung_jaya)
+# Catatan untuk server produksi (root domain):
+# Ganti /tb_agung_jaya/error/ menjadi /error/
+# ============================================================
+ErrorDocument 403 /tb_agung_jaya/error/403.html
+ErrorDocument 404 /tb_agung_jaya/error/404.html
+ErrorDocument 500 /tb_agung_jaya/error/500.html
+
 # Sembunyikan ekstensi .php (opsional, uncomment jika diinginkan)
 # RewriteEngine On
 # RewriteCond %{REQUEST_FILENAME} !-d
