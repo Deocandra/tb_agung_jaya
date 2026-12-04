@@ -41,6 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['simpan_produk'])) {
             return null;
         })(trim($_POST['spesifikasi'] ?? '')),
         'harga'        => (float)str_replace(['.',','], ['',''], $_POST['harga']),
+        'harga_beli'   => isset($_POST['harga_beli']) && $_POST['harga_beli'] !== '' ? (float)str_replace(['.',','], ['',''], $_POST['harga_beli']) : 0,
         'harga_coret'  => $_POST['harga_coret'] ? (float)str_replace(['.',','], ['',''], $_POST['harga_coret']) : null,
         'stok'         => (int)$_POST['stok'],
         'satuan'       => trim($_POST['satuan']),
@@ -187,16 +188,22 @@ $kategoriList = getKategori();
                         <?php endforeach ?>
                     </select>
                 </div>
-                <div class="col-md-4">
-                    <label class="form-label fw-600">Harga (Rp) *</label>
+                <div class="col-md-3">
+                    <label class="form-label fw-600">Harga Jual (Rp) *</label>
                     <input type="number" name="harga" class="form-control" required min="0"
                            value="<?= $produkEdit['harga'] ?? '' ?>"
                            data-validate="angka" data-label="Harga">
                 </div>
-                <div class="col-md-4">
+                <div class="col-md-3">
+                    <label class="form-label fw-600">Harga Beli / HPP (Rp)</label>
+                    <input type="number" name="harga_beli" class="form-control" min="0"
+                           value="<?= $produkEdit['harga_beli'] ?? 0 ?>" placeholder="Modal beli"
+                           data-validate="angka" data-label="Harga Beli" data-required="false">
+                </div>
+                <div class="col-md-2">
                     <label class="form-label fw-600">Harga Coret (Rp)</label>
                     <input type="number" name="harga_coret" class="form-control" min="0"
-                           value="<?= $produkEdit['harga_coret'] ?? '' ?>" placeholder="Kosongkan jika tidak ada"
+                           value="<?= $produkEdit['harga_coret'] ?? '' ?>" placeholder="Opsional"
                            data-validate="angka" data-label="Harga Coret" data-required="false">
                 </div>
                 <div class="col-md-3">

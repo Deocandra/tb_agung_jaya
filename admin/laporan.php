@@ -295,6 +295,9 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     <div class="d-flex justify-content-between align-items-center mb-4">
         <h4 class="fw-800 mb-0"><i class="fas fa-chart-bar me-2 text-warning"></i>Laporan Penjualan</h4>
         <div class="d-flex gap-2 no-print">
+            <a href="laporan-keuangan.php" class="btn btn-warning btn-sm fw-600">
+                <i class="fas fa-file-invoice-dollar me-1"></i>Laporan Keuangan
+            </a>
             <a href="laporan.php?mode=<?= urlencode($mode) ?>&dari=<?= urlencode($dari) ?>&sampai=<?= urlencode($sampai) ?>&export=csv"
                class="btn btn-success btn-sm">
                 <i class="fas fa-file-csv me-1"></i>Export CSV

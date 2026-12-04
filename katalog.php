@@ -383,17 +383,17 @@ require_once __DIR__ . '/includes/header.php';
                                             </span>
                                         <?php else: ?>
                                             <i class="fas fa-check-circle text-success me-1"></i>
-                                            Stok: <?= $p['stok'] ?>
+                                            Stok: <?= $p['stok'] ?> <?= bersihkan($p['satuan']) ?>
                                         <?php endif ?>
                                     </div>
-                                    <?php if ($p['status'] !== 'habis'): ?>
-                                        <button class="btn btn-warning btn-add"
-                                                onclick="tambahKeranjang(<?= $p['id'] ?>, this)">
-                                            <i class="fas fa-cart-plus me-1"></i> Tambah
-                                        </button>
-                                    <?php else: ?>
-                                        <button class="btn btn-secondary btn-add" disabled>Stok Habis</button>
-                                    <?php endif ?>
+                                    <?php $qtyCart = (int)($cartSummary['qty_map'][$p['id']] ?? 0); ?>
+                                    <div class="mb-2">
+                                        <span id="cart-qty-badge-<?= $p['id'] ?>" class="badge bg-info text-dark"
+                                              style="display:<?= $qtyCart > 0 ? 'inline-block' : 'none' ?>;font-size:11px">
+                                            <i class="fas fa-shopping-bag me-1"></i>Dipesan: <?= $qtyCart ?>
+                                        </span>
+                                    </div>
+                                    <?= renderKartuAksiKeranjang($p, $qtyCart) ?>
                                 </div>
                             </div>
                         </div>

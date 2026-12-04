@@ -3,23 +3,29 @@ require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/functions.php';
 require_once __DIR__ . '/includes/image_db_helper.php';
 
-requireLogin();
 $db = getDB();
 
-$pesananId = (int)($_GET['id'] ?? 0);
+$pesananId  = (int)($_GET['id'] ?? 0);
+$guestToken = trim($_GET['token'] ?? '');
 $stmt = $db->prepare(
-    'SELECT p.*, pg.nama AS pengguna_nama FROM pesanan p
-     JOIN pengguna pg ON pg.id = p.pengguna_id
-     WHERE p.id = ? AND p.pengguna_id = ?'
+    'SELECT p.*, COALESCE(pg.nama, p.nama_penerima) AS pengguna_nama
+     FROM pesanan p
+     LEFT JOIN pengguna pg ON pg.id = p.pengguna_id
+     WHERE p.id = ?'
 );
-$stmt->execute([$pesananId, $_SESSION['pengguna_id']]);
+$stmt->execute([$pesananId]);
 $pesanan = $stmt->fetch();
-if (!$pesanan) { header('Location: ' . APP_URL . '/pesanan.php'); exit; }
+if (!$pesanan || !bolehAksesPesanan($pesanan, $guestToken)) {
+    redirectDenganPesan(APP_URL . '/pesanan.php', 'warning', 'Pesanan tidak ditemukan atau akses ditolak. Silakan lacak dengan Kode Pesanan & No. Telepon.');
+}
+
+$tokenQuery = !empty($pesanan['guest_token']) ? '&token=' . urlencode($pesanan['guest_token']) : '';
 
 // Ambil detail item
 $stmtDetail = $db->prepare('SELECT * FROM detail_pesanan WHERE pesanan_id = ?');
 $stmtDetail->execute([$pesananId]);
 $details = $stmtDetail->fetchAll();
+$totalQtyBarang = array_sum(array_map(fn($d) => (int)$d['jumlah'], $details));
 
 // ---- Handle upload bukti transfer (Database Blob + Kompresi) ----
 $fileBukti = $_FILES['bukti_transfer'] ?? $_FILES['bukti'] ?? null;
@@ -28,9 +34,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $fileBukti && !empty($fileBukti['na
     if ($path) {
         $db->prepare('UPDATE pesanan SET bukti_transfer = ?, tanggal_bayar = NOW(), status_bayar = "pending" WHERE id = ?')
            ->execute([$path, $pesananId]);
-        redirectDenganPesan(APP_URL . '/pesanan.php', 'sukses', 'Bukti transfer berhasil diunggah. Admin akan memverifikasi pembayaran Anda.');
+        redirectDenganPesan(APP_URL . '/pesanan.php?kode=' . urlencode($pesanan['kode_pesanan']), 'sukses', 'Bukti transfer berhasil diunggah. Admin akan memverifikasi pembayaran Anda.');
     } else {
-        redirectDenganPesan(APP_URL . '/pembayaran.php?id=' . $pesananId, 'error', 'Upload gagal. Pastikan file gambar (JPG/PNG/WEBP) valid.');
+        redirectDenganPesan(APP_URL . '/pembayaran.php?id=' . $pesananId . $tokenQuery, 'error', 'Upload gagal. Pastikan file gambar (JPG/PNG/WEBP) valid.');
     }
 }
 
@@ -44,7 +50,10 @@ require_once __DIR__ . '/includes/header.php';
 
     <!-- Ringkasan -->
     <div class="checkout-section mb-3">
-        <h5 class="fw-700 mb-3"><i class="fas fa-receipt me-2"></i>Ringkasan Pesanan</h5>
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h5 class="fw-700 mb-0"><i class="fas fa-receipt me-2"></i>Ringkasan Pesanan</h5>
+            <span class="badge bg-warning text-dark"><?= count($details) ?> jenis · <?= $totalQtyBarang ?> barang</span>
+        </div>
         <?php foreach ($details as $d): ?>
             <div class="d-flex justify-content-between py-1 small border-bottom">
                 <span><?= bersihkan($d['nama_produk']) ?> × <?= $d['jumlah'] ?></span>
@@ -52,12 +61,23 @@ require_once __DIR__ . '/includes/header.php';
             </div>
         <?php endforeach ?>
         <div class="d-flex justify-content-between py-1 small">
-            <span>Ongkos Kirim (<?= number_format($pesanan['jarak_km'],1) ?> km)</span>
+            <span>
+                <?php if (($pesanan['metode_pengiriman'] ?? 'kirim') === 'ambil'): ?>
+                    Ambil Sendiri di Toko
+                <?php else: ?>
+                    Ongkos Kirim (<?= number_format($pesanan['jarak_km'],1) ?> km)
+                <?php endif ?>
+            </span>
             <span><?= $pesanan['ongkos_kirim'] > 0 ? formatRupiah($pesanan['ongkos_kirim']) : 'GRATIS' ?></span>
         </div>
         <div class="d-flex justify-content-between py-2 border-top mt-1">
             <span class="fw-700">Total Pembayaran</span>
             <span class="fw-800 text-warning h5 mb-0"><?= formatRupiah($pesanan['total']) ?></span>
+        </div>
+        <div class="alert alert-info small py-2 px-3 mt-2 mb-0">
+            <i class="fas fa-clock me-1"></i>
+            <strong>Estimasi:</strong>
+            <?= !empty($pesanan['estimasi_kirim']) ? bersihkan($pesanan['estimasi_kirim']) : 'akan diinformasikan admin setelah pesanan dikonfirmasi.' ?>
         </div>
     </div>
 

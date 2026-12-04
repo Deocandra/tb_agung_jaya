@@ -6,6 +6,7 @@ requireAdminLogin();
 $db    = getDB();
 $sukses = $error = '';
 $csrf   = generateCSRF();
+$estimasiKolomOk = tabelPunyaKolom($db, 'pesanan', 'estimasi_kirim');
 
 // ---- Proses Refund ----
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_refund'])) {
@@ -31,13 +32,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['proses_refund'])) {
                 $db->prepare("UPDATE pesanan SET status_bayar='refund' WHERE id=?")
                    ->execute([$refundData['pesanan_id']]);
 
-                // Kirim notifikasi ke customer
-                $judul = 'Refund Berhasil — ' . $refundData['kode_pesanan'];
-                $isi   = 'Dana sebesar ' . formatRupiah($refundData['refund_amount']) . ' untuk pesanan ' . $refundData['kode_pesanan'] . ' telah berhasil dikembalikan melalui ' . $refundMethod . '. Terima kasih atas pengertian Anda.';
-                $db->prepare('INSERT INTO notifikasi (pengguna_id, judul, isi, tipe, referensi, url) VALUES (?,?,?,?,?,?)')
-                   ->execute([$refundData['pengguna_id'], $judul, $isi, 'refund', $refundData['kode_pesanan'], APP_URL . '/pesanan.php']);
+                // Kirim notifikasi ke customer (jika punya akun)
+                if (!empty($refundData['pengguna_id'])) {
+                    $judul = 'Refund Berhasil — ' . $refundData['kode_pesanan'];
+                    $isi   = 'Dana sebesar ' . formatRupiah($refundData['refund_amount']) . ' untuk pesanan ' . $refundData['kode_pesanan'] . ' telah berhasil dikembalikan melalui ' . $refundMethod . '. Terima kasih atas pengertian Anda.';
+                    $db->prepare('INSERT INTO notifikasi (pengguna_id, judul, isi, tipe, referensi, url) VALUES (?,?,?,?,?,?)')
+                       ->execute([$refundData['pengguna_id'], $judul, $isi, 'refund', $refundData['kode_pesanan'], APP_URL . '/pesanan.php']);
+                }
             }
             $sukses = 'Refund berhasil diproses.';
+        }
+    }
+}
+
+// ---- Update estimasi pengiriman / pengambilan ----
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_estimasi'])) {
+    if (!validasiCSRF($_POST['csrf_token'] ?? '')) {
+        $error = 'Token keamanan tidak valid. Silakan refresh halaman.';
+    } elseif (!$estimasiKolomOk) {
+        $error = 'Kolom estimasi belum tersedia. Jalankan migrasi database terlebih dahulu.';
+    } else {
+        $pesId = (int)($_POST['pesanan_id'] ?? 0);
+        $estimasi = trim((string)($_POST['estimasi_kirim'] ?? ''));
+        if ($pesId < 1 || preg_match('/^.{0,150}$/us', $estimasi) !== 1) {
+            $error = 'Pesanan tidak valid atau estimasi melebihi 150 karakter.';
+        } else {
+            $db->prepare('UPDATE pesanan SET estimasi_kirim = ? WHERE id = ?')
+               ->execute([$estimasi !== '' ? $estimasi : null, $pesId]);
+            $sukses = 'Estimasi pesanan berhasil diperbarui.';
         }
     }
 }
@@ -53,7 +75,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_status'])) {
         $catatanBatal = trim($_POST['catatan_batal'] ?? '');
 
         // Ambil data pesanan lama
-        $sOld = $db->prepare('SELECT * FROM pesanan p JOIN pengguna pg ON pg.id = p.pengguna_id WHERE p.id = ?');
+        $sOld = $db->prepare('SELECT p.*, pg.nama AS akun_nama FROM pesanan p LEFT JOIN pengguna pg ON pg.id = p.pengguna_id WHERE p.id = ?');
         $sOld->execute([$pesId]);
         $pesLama = $sOld->fetch();
 
@@ -79,7 +101,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_status'])) {
                 'dibatalkan' => ['Pesanan Dibatalkan', 'Pesanan Anda telah dibatalkan.' . ($catatanBatal ? ' Alasan: ' . $catatanBatal : '')],
             ];
 
-            if (isset($notifMap[$statusPes]) && $pesLama['status_pesanan'] !== $statusPes) {
+            if (isset($notifMap[$statusPes]) && $pesLama['status_pesanan'] !== $statusPes && !empty($pesLama['pengguna_id'])) {
                 [$judul, $isi] = $notifMap[$statusPes];
                 $db->prepare('INSERT INTO notifikasi (pengguna_id, judul, isi, tipe, referensi, url) VALUES (?,?,?,?,?,?)')
                    ->execute([$pesLama['pengguna_id'], $judul, $isi, 'pesanan', $pesLama['kode_pesanan'], APP_URL . '/pesanan.php']);
@@ -91,17 +113,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_status'])) {
                 $cekRefund->execute([$pesId]);
                 if (!$cekRefund->fetch()) {
                     $db->prepare('INSERT INTO refund (pesanan_id, pengguna_id, kode_pesanan, refund_amount, refund_status) VALUES (?,?,?,?,?)')
-                       ->execute([$pesId, $pesLama['pengguna_id'], $pesLama['kode_pesanan'], $pesLama['total'], 'menunggu']);
+                       ->execute([$pesId, $pesLama['pengguna_id'] ?: null, $pesLama['kode_pesanan'], $pesLama['total'], 'menunggu']);
 
-                    $db->prepare('INSERT INTO notifikasi (pengguna_id, judul, isi, tipe, referensi, url) VALUES (?,?,?,?,?,?)')
-                       ->execute([
-                           $pesLama['pengguna_id'],
-                           'Pengajuan Refund — ' . $pesLama['kode_pesanan'],
-                           'Pesanan Anda dibatalkan. Proses refund sebesar ' . formatRupiah($pesLama['total']) . ' sedang diajukan dan akan segera diproses oleh tim kami.',
-                           'refund',
-                           $pesLama['kode_pesanan'],
-                           APP_URL . '/pesanan.php'
-                       ]);
+                    if (!empty($pesLama['pengguna_id'])) {
+                        $db->prepare('INSERT INTO notifikasi (pengguna_id, judul, isi, tipe, referensi, url) VALUES (?,?,?,?,?,?)')
+                           ->execute([
+                               $pesLama['pengguna_id'],
+                               'Pengajuan Refund — ' . $pesLama['kode_pesanan'],
+                               'Pesanan Anda dibatalkan. Proses refund sebesar ' . formatRupiah($pesLama['total']) . ' sedang diajukan dan akan segera diproses oleh tim kami.',
+                               'refund',
+                               $pesLama['kode_pesanan'],
+                               APP_URL . '/pesanan.php'
+                           ]);
+                    }
                 }
             }
 
@@ -124,13 +148,13 @@ if ($filter === 'transfer_pending') {
     $cond .= ' AND p.status_pesanan = ?'; $prms[] = $filter;
 }
 if ($search) {
-    $cond .= ' AND (p.kode_pesanan LIKE ? OR pg.nama LIKE ?)';
-    $like  = "%$search%"; $prms = array_merge($prms, [$like, $like]);
+    $cond .= ' AND (p.kode_pesanan LIKE ? OR p.nama_penerima LIKE ? OR pg.nama LIKE ?)';
+    $like  = "%$search%"; $prms = array_merge($prms, [$like, $like, $like]);
 }
 
 $stmt = $db->prepare(
-    "SELECT p.*, pg.nama AS pembeli, pg.email
-     FROM pesanan p JOIN pengguna pg ON pg.id = p.pengguna_id
+    "SELECT p.*, COALESCE(pg.nama, p.nama_penerima) AS pembeli, COALESCE(pg.email, p.email_penerima, '-') AS email
+     FROM pesanan p LEFT JOIN pengguna pg ON pg.id = p.pengguna_id
      $cond ORDER BY p.created_at DESC LIMIT 50"
 );
 $stmt->execute($prms);
@@ -142,7 +166,7 @@ $refundPending = (int)$db->query("SELECT COUNT(*) FROM refund WHERE refund_statu
 $detailId = (int)($_GET['detail'] ?? 0);
 $pesDetail = $dpItems = $refundDetail = null;
 if ($detailId) {
-    $s = $db->prepare('SELECT p.*, pg.nama AS pembeli, pg.email, pg.telepon FROM pesanan p JOIN pengguna pg ON pg.id = p.pengguna_id WHERE p.id = ?');
+    $s = $db->prepare('SELECT p.*, COALESCE(pg.nama, p.nama_penerima) AS pembeli, COALESCE(pg.email, p.email_penerima, "-") AS email, COALESCE(pg.telepon, p.telepon_penerima) AS telepon FROM pesanan p LEFT JOIN pengguna pg ON pg.id = p.pengguna_id WHERE p.id = ?');
     $s->execute([$detailId]);
     $pesDetail = $s->fetch();
     if ($pesDetail) {
@@ -160,10 +184,10 @@ $showRefund = ($filter === 'refund');
 $refundList = [];
 if ($showRefund || isset($_GET['refunds'])) {
     $refundList = $db->query(
-        "SELECT r.*, p.kode_pesanan, pg.nama AS pembeli, pg.email
+        "SELECT r.*, p.kode_pesanan, COALESCE(pg.nama, p.nama_penerima) AS pembeli, COALESCE(pg.email, p.email_penerima, '-') AS email
          FROM refund r
          JOIN pesanan p ON p.id = r.pesanan_id
-         JOIN pengguna pg ON pg.id = r.pengguna_id
+         LEFT JOIN pengguna pg ON pg.id = r.pengguna_id
          ORDER BY r.created_at DESC LIMIT 50"
     )->fetchAll();
 }
@@ -363,16 +387,25 @@ function getActiveStepAdmin(array $p): int {
             <div class="row g-4 mb-4">
                 <div class="col-md-4">
                     <div class="inv-section-label">Customer</div>
-                    <div class="inv-val"><?= bersihkan($pesDetail['pembeli']) ?></div>
+                    <div class="inv-val">
+                        <?= bersihkan($pesDetail['pembeli']) ?>
+                        <?php if (!empty($pesDetail['is_guest']) || empty($pesDetail['pengguna_id'])): ?>
+                            <span class="badge bg-secondary ms-1" style="font-size:10px">Tamu</span>
+                        <?php endif ?>
+                    </div>
                     <div class="text-muted small"><?= bersihkan($pesDetail['email']) ?></div>
                     <div class="text-muted small"><?= bersihkan($pesDetail['telepon']) ?></div>
                 </div>
                 <div class="col-md-4">
-                    <div class="inv-section-label">Alamat Pengiriman</div>
+                    <div class="inv-section-label">Pengiriman / Pengambilan</div>
                     <div class="inv-val"><?= bersihkan($pesDetail['nama_penerima']) ?></div>
                     <div class="text-muted small"><?= bersihkan($pesDetail['telepon_penerima']) ?></div>
                     <div class="text-muted small"><?= bersihkan($pesDetail['alamat_pengiriman']) ?></div>
                     <div class="text-muted small"><?= bersihkan($pesDetail['kota_pengiriman']) ?><?= $pesDetail['provinsi_pengiriman'] ? ', '.$pesDetail['provinsi_pengiriman'] : '' ?></div>
+                    <div class="text-primary small mt-1">
+                        <i class="fas fa-clock me-1"></i>Estimasi:
+                        <?= !empty($pesDetail['estimasi_kirim']) ? bersihkan($pesDetail['estimasi_kirim']) : 'Belum ditentukan admin' ?>
+                    </div>
                 </div>
                 <div class="col-md-4">
                     <div class="inv-section-label">Pembayaran</div>
@@ -538,6 +571,28 @@ function getActiveStepAdmin(array $p): int {
                 </div>
             </div>
 
+            <?php if ($estimasiKolomOk): ?>
+                <form method="POST" class="bg-light rounded-3 p-3 mb-3 no-print">
+                    <input type="hidden" name="update_estimasi" value="1">
+                    <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
+                    <input type="hidden" name="pesanan_id" value="<?= $pesDetail['id'] ?>">
+                    <label class="form-label fw-700 small mb-1" for="estimasi-kirim">Atur Estimasi Pengiriman / Pengambilan</label>
+                    <div class="input-group">
+                        <input type="text" name="estimasi_kirim" id="estimasi-kirim" class="form-control form-control-sm"
+                               maxlength="150" value="<?= bersihkan($pesDetail['estimasi_kirim'] ?? '') ?>"
+                               placeholder="Contoh: Dikirim besok, 09.00–12.00 WIB">
+                        <button type="submit" class="btn btn-warning btn-sm fw-700">
+                            <i class="fas fa-save me-1"></i>Simpan Estimasi
+                        </button>
+                    </div>
+                    <div class="form-text">Estimasi ini ditampilkan kepada pelanggan. Kosongkan untuk menghapus estimasi.</div>
+                </form>
+            <?php else: ?>
+                <div class="alert alert-warning no-print">
+                    Kolom estimasi belum tersedia. Jalankan <code>database/migration_revisi.sql</code> untuk mengaktifkan pengaturan estimasi.
+                </div>
+            <?php endif ?>
+
             <div class="bg-light rounded-3 p-3 no-print border">
                 <div class="fw-700 mb-3 small text-muted text-uppercase" style="letter-spacing:.8px;"><i class="fas fa-edit me-2 text-warning"></i>Manajemen Status Pesanan</div>
                 <form method="POST" class="row g-3 align-items-end">
@@ -640,8 +695,13 @@ function getActiveStepAdmin(array $p): int {
                                     <td class="fw-700 text-dark"><?= $p['kode_pesanan'] ?></td>
                                     <td class="small text-muted"><?= date('d M Y H:i', strtotime($p['created_at'])) ?></td>
                                     <td>
-                                        <div class="fw-600"><?= bersihkan($p['pembeli']) ?></div>
-                                        <div class="small text-muted" style="font-size:.75rem"><?= $p['email'] ?></div>
+                                        <div class="fw-600">
+                                            <?= bersihkan($p['pembeli']) ?>
+                                            <?php if (!empty($p['is_guest']) || empty($p['pengguna_id'])): ?>
+                                                <span class="badge bg-secondary ms-1" style="font-size:10px">Tamu</span>
+                                            <?php endif ?>
+                                        </div>
+                                        <div class="small text-muted" style="font-size:.75rem"><?= bersihkan($p['telepon_penerima'] ?? $p['email']) ?></div>
                                     </td>
                                     <td class="fw-700 text-warning"><?= formatRupiah($p['total']) ?></td>
                                     <td>

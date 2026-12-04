@@ -3,233 +3,353 @@
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/functions.php';
 
-requireLogin();
 $db       = getDB();
-$pengguna = getPengguna();
+$pengguna = getPengguna(); // null jika pesan sebagai tamu (tanpa login)
+$isGuest  = !$pengguna;
 
-$stmt = $db->prepare(
-    'SELECT k.*, p.nama, p.harga, p.stok, p.satuan, p.berat_kg, p.gambar_utama, p.slug
-     FROM keranjang k JOIN produk p ON p.id = k.produk_id
-     WHERE k.pengguna_id = ?'
-);
-$stmt->execute([$pengguna['id']]);
-$items = $stmt->fetchAll();
+$summary     = getKeranjangSummary($db);
+$items       = $summary['items'];
+$subtotal    = $summary['subtotal'];
+$totalBerat  = $summary['total_berat'];
+$totalJenis  = $summary['total_jenis'];
+$totalBarang = $summary['total_barang'];
 
 if (empty($items)) {
     redirectDenganPesan(APP_URL . '/keranjang.php', 'warning', 'Keranjang Anda kosong.');
 }
 
-$subtotal   = array_sum(array_map(fn($i) => $i['jumlah'] * $i['harga'], $items));
-$totalBerat = array_sum(array_map(fn($i) => $i['jumlah'] * $i['berat_kg'], $items));
-$csrf       = generateCSRF();
+$minOrderKirim = getMinOrderPengiriman();
+$ongkirCfg     = getOngkirConfig();
+$memenuhiMinKirim = ($subtotal >= $minOrderKirim);
+$kurangMinKirim   = max(0, $minOrderKirim - $subtotal);
+
+$csrf = generateCSRF();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!validasiCSRF($_POST['csrf_token'] ?? '')) {
         redirectDenganPesan(APP_URL . '/checkout.php', 'error', 'Token keamanan tidak valid.');
     }
 
-    $nama        = trim($_POST['nama_penerima']   ?? '');
-    $telepon     = trim($_POST['telepon_penerima'] ?? '');
-    $alamat      = trim($_POST['alamat']           ?? '');  // name='alamat' di form
-    $kota        = trim($_POST['kota']             ?? '');  // name='kota' di form
-    $provinsi    = trim($_POST['provinsi']         ?? '');  // name='provinsi' di form
-    $lat         = (float)($_POST['lat']           ?? 0);  // name='lat' di form
-    $lng         = (float)($_POST['lng']           ?? 0);  // name='lng' di form
-    $jarakKm     = (float)($_POST['jarak_km']      ?? 0);
-    $ongkir      = (float)($_POST['ongkir']        ?? 0);  // name='ongkir' di form
-    $metodeBayar = $_POST['metode_bayar']          ?? '';
-    $catatan     = trim($_POST['catatan']          ?? '');
+    $metodePengiriman = ($_POST['metode_pengiriman'] ?? 'kirim') === 'ambil' ? 'ambil' : 'kirim';
+    $nama             = trim($_POST['nama_penerima']    ?? '');
+    $telepon          = trim($_POST['telepon_penerima'] ?? '');
+    $emailPenerima    = trim($_POST['email_penerima']   ?? ($pengguna['email'] ?? ''));
+    $alamat           = trim($_POST['alamat']           ?? '');
+    $kota             = trim($_POST['kota']             ?? '');
+    $provinsi         = trim($_POST['provinsi']         ?? '');
+    $lat              = (float)($_POST['lat']           ?? TOKO_LAT);
+    $lng              = (float)($_POST['lng']           ?? TOKO_LNG);
+    $jarakKm          = $metodePengiriman === 'ambil' ? 0.0 : max(0.0, (float)($_POST['jarak_km'] ?? 0));
+    $ongkir           = hitungOngkir($jarakKm, $metodePengiriman, $subtotal);
+    $metodeBayar      = $_POST['metode_bayar']          ?? '';
+    $catatan          = trim($_POST['catatan']          ?? '');
 
     $err = [];
 
-    // ---- Validasi Regex (server-side) ----
+    // ---- Validasi Input ----
     $errNama = validasiRegex($nama, REGEX_NAMA, 'Nama Penerima');
     if ($errNama) $err[] = $errNama;
 
     $errTelepon = validasiRegex($telepon, REGEX_TELEPON, 'Nomor Telepon');
     if ($errTelepon) $err[] = $errTelepon;
 
-    $errAlamat = validasiRegex($alamat, REGEX_ALAMAT, 'Alamat Pengiriman');
-    if ($errAlamat) $err[] = $errAlamat;
-
-    $errKota = validasiRegex($kota, REGEX_KOTA, 'Kota');
-    if ($errKota) $err[] = $errKota;
-
-    if ($provinsi !== '' && !preg_match(REGEX_KOTA, $provinsi)) {
-        $err[] = 'Provinsi hanya boleh berisi huruf dan spasi.';
+    if ($emailPenerima !== '' && !filter_var($emailPenerima, FILTER_VALIDATE_EMAIL)) {
+        $err[] = 'Format email tidak valid.';
     }
 
-    if (!in_array($metodeBayar, ['midtrans','transfer'])) {
+    if ($metodePengiriman === 'kirim') {
+        if ($alamat === '') {
+            $err[] = 'Alamat Pengiriman wajib diisi.';
+        } elseif (!preg_match('/^[a-zA-Z0-9\s.,\-\/()]+$/', $alamat)) {
+            $err[] = 'Alamat Pengiriman mengandung karakter yang tidak diizinkan.';
+        }
+
+        $errKota = validasiRegex($kota, REGEX_KOTA, 'Kota');
+        if ($errKota) $err[] = $errKota;
+
+        if ($provinsi !== '' && !preg_match(REGEX_KOTA, $provinsi)) {
+            $err[] = 'Provinsi hanya boleh berisi huruf dan spasi.';
+        }
+    } else {
+        $alamat   = 'Ambil di Toko — ' . TOKO_ALAMAT;
+        $kota     = $kota !== '' ? $kota : 'Bangkalan';
+        $provinsi = $provinsi !== '' ? $provinsi : 'Jawa Timur';
+        $lat      = TOKO_LAT;
+        $lng      = TOKO_LNG;
+        $jarakKm  = 0.0;
+        $ongkir   = 0.0;
+    }
+
+    if (!in_array($metodeBayar, ['midtrans', 'transfer'], true)) {
         $err[] = 'Pilih metode pembayaran.';
     }
 
-    // Simpan nilai POST ke session agar tidak hilang setelah redirect
     if (!empty($err)) {
         $_SESSION['checkout_error'] = $err;
         $_SESSION['checkout_input'] = [
-            'nama_penerima'   => $nama,
-            'telepon_penerima'=> $telepon,
-            'alamat'          => $alamat,
-            'kota'            => $kota,
-            'provinsi'        => $provinsi,
+            'metode_pengiriman' => $metodePengiriman,
+            'nama_penerima'     => $nama,
+            'telepon_penerima'  => $telepon,
+            'email_penerima'    => $emailPenerima,
+            'alamat'            => $alamat,
+            'kota'              => $kota,
+            'provinsi'          => $provinsi,
+            'catatan'           => $catatan,
         ];
-        header('Location: checkout.php'); exit;
+        header('Location: checkout.php');
+        exit;
     }
 
+    $guestToken   = $isGuest ? bin2hex(random_bytes(16)) : null;
 
+    // ---- Simpan pesanan secara atomik via PDO Transaction ----
     try {
-        $sp = $db->prepare('CALL sp_buat_pesanan(?,?,?,?,?,?,?,?,?,?,?,?,@kode,@pid,@status,@pesan)');
-        $sp->execute([
-            $pengguna['id'], $nama,     $telepon,  $alamat,
-            $kota,           $provinsi, $lat,      $lng,
-            $jarakKm,        $ongkir,   $metodeBayar, $catatan
-        ]);
-        $sp->closeCursor();
-        $row = $db->query('SELECT @kode AS kode,@pid AS pid,@status AS status,@pesan AS pesan')->fetch();
-    } catch (PDOException $e) {
-        error_log('[Checkout SP Error] ' . $e->getMessage());
-        redirectDenganPesan(APP_URL . '/checkout.php', 'error',
-            'Terjadi kesalahan sistem saat memproses pesanan. Silakan coba lagi atau hubungi CS.');
-    }
+        $db->beginTransaction();
 
-    if (!$row || $row['status'] !== 'OK') {
-        $pesanError = $row['pesan'] ?? 'Terjadi kesalahan saat memproses pesanan.';
-        redirectDenganPesan(APP_URL . '/checkout.php', 'error', $pesanError);
-    }
+        $ids = array_map(fn($i) => (int)$i['produk_id'], $items);
+        $ph  = implode(',', array_fill(0, count($ids), '?'));
+        $stmtLock = $db->prepare(
+            "SELECT id, nama, harga, stok, berat_kg, status
+             FROM produk
+             WHERE id IN ($ph)
+             FOR UPDATE"
+        );
+        $stmtLock->execute($ids);
+        $produkDb = [];
+        foreach ($stmtLock->fetchAll() as $pRow) {
+            $produkDb[(int)$pRow['id']] = $pRow;
+        }
 
-    $pesananId = $row['pid']; $kodePesanan = $row['kode'];
-    $total     = $subtotal + $ongkir;
-
-    
-   if ($metodeBayar === 'midtrans') {
-
-    // VALIDASI DATA
-    if ($total <= 0) {
-        redirectDenganPesan(APP_URL.'/checkout.php','error','Total pembayaran tidak valid.');
-    }
-
-    if (!$kodePesanan) {
-        redirectDenganPesan(APP_URL.'/checkout.php','error','Kode pesanan tidak valid.');
-    }
-
-    // SET ENDPOINT MIDTRANS
-    $snapUrl = MIDTRANS_IS_PROD
-        ? 'https://app.midtrans.com/snap/v1/transactions'
-        : 'https://app.sandbox.midtrans.com/snap/v1/transactions';
-
-    // AUTHORIZATION
-    $serverKey = base64_encode(MIDTRANS_SERVER_KEY . ':');
-
-    // PAYLOAD
-    $payload = [
-        'transaction_details' => [
-            'order_id' => $kodePesanan,
-            'gross_amount' => (int)$total
-        ],
-        'customer_details' => [
-            'first_name' => $nama,
-            'phone' => $telepon,
-            'email' => $pengguna['email']
-        ],
-        'item_details' => array_map(function($i){
-            return [
-                'id' => $i['produk_id'],
-                'price' => (int)$i['harga'],
-                'quantity' => (int)$i['jumlah'],
-                'name' => substr($i['nama'],0,50)
+        $verifiedItems = [];
+        $subtotalDb    = 0.0;
+        $beratDb       = 0.0;
+        foreach ($items as $it) {
+            $pid = (int)$it['produk_id'];
+            $qty = (int)$it['jumlah'];
+            $p   = $produkDb[$pid] ?? null;
+            if (!$p || $p['status'] !== 'aktif' || (int)$p['stok'] < $qty) {
+                throw new RuntimeException('Stok produk "' . ($it['nama'] ?? 'Produk') . '" tidak mencukupi atau tidak aktif.');
+            }
+            $hrg = (float)$p['harga'];
+            $sub = $hrg * $qty;
+            $subtotalDb += $sub;
+            $beratDb    += ((float)$p['berat_kg']) * $qty;
+            $verifiedItems[] = [
+                'produk_id' => $pid,
+                'nama'      => $p['nama'],
+                'harga'     => $hrg,
+                'jumlah'    => $qty,
+                'subtotal'  => $sub,
             ];
-        }, $items),
-        'callbacks' => [
-            'finish' => APP_URL.'/pesanan.php?bayar=1'
-        ]
-    ];
+        }
 
-    // tambahkan ongkir jika ada
-    if ($ongkir > 0) {
-        $payload['item_details'][] = [
-            'id' => 'ONGKIR',
-            'price' => (int)$ongkir,
-            'quantity' => 1,
-            'name' => 'Ongkos Kirim'
+        $ongkir      = hitungOngkir($jarakKm, $metodePengiriman, $subtotalDb);
+        $total       = $subtotalDb + $ongkir;
+
+        // Kode pesanan unik: INV-YYYYMMDD-NNNN
+        $prefix = 'INV-' . date('Ymd') . '-';
+        $stmtMax = $db->prepare("SELECT IFNULL(MAX(CAST(SUBSTRING_INDEX(kode_pesanan, '-', -1) AS UNSIGNED)), 0) + 1 FROM pesanan WHERE kode_pesanan LIKE ?");
+        $stmtMax->execute([$prefix . '%']);
+        $nextSeq = (int)$stmtMax->fetchColumn();
+        $kodePesanan = $prefix . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+
+        $punyaKolomGuest = tabelPunyaKolom($db, 'pesanan', 'is_guest');
+        $penggunaIdInsert = $pengguna ? (int)$pengguna['id'] : null;
+
+        if ($punyaKolomGuest) {
+            $stmtIns = $db->prepare(
+                "INSERT INTO pesanan (
+                    kode_pesanan, pengguna_id, is_guest, guest_token,
+                    nama_penerima, telepon_penerima, email_penerima,
+                    alamat_pengiriman, metode_pengiriman, kota_pengiriman, provinsi_pengiriman,
+                    lat_tujuan, lng_tujuan, jarak_km, ongkos_kirim, estimasi_kirim,
+                    subtotal, total, metode_bayar, catatan, status_pesanan
+                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'menunggu')"
+            );
+            $stmtIns->execute([
+                $kodePesanan,
+                $penggunaIdInsert,
+                $isGuest ? 1 : 0,
+                $guestToken,
+                $nama,
+                $telepon,
+                $emailPenerima !== '' ? $emailPenerima : null,
+                $alamat,
+                $metodePengiriman,
+                $kota,
+                $provinsi,
+                $lat,
+                $lng,
+                $jarakKm,
+                $ongkir,
+                null,
+                $subtotalDb,
+                $total,
+                $metodeBayar,
+                $catatan,
+            ]);
+        } else {
+            // Fallback kompatibilitas jika migrasi SQL belum dijalankan
+            if ($penggunaIdInsert === null) {
+                $cekGuest = $db->query("SELECT id FROM pengguna WHERE email = 'tamu@tbagungjaya.local' LIMIT 1")->fetchColumn();
+                if ($cekGuest) {
+                    $penggunaIdInsert = (int)$cekGuest;
+                } else {
+                    $db->prepare(
+                        "INSERT INTO pengguna (nama, email, telepon, password, aktif) VALUES (?, 'tamu@tbagungjaya.local', '08000000000', ?, 0)"
+                    )->execute(['Pelanggan Tamu', password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT)]);
+                    $penggunaIdInsert = (int)$db->lastInsertId();
+                }
+            }
+            $catatanSimpan = trim($catatan . ($metodePengiriman === 'ambil' ? ' [Ambil di Toko]' : ''));
+            $stmtIns = $db->prepare(
+                "INSERT INTO pesanan (
+                    kode_pesanan, pengguna_id, nama_penerima, telepon_penerima,
+                    alamat_pengiriman, kota_pengiriman, provinsi_pengiriman,
+                    lat_tujuan, lng_tujuan, jarak_km, ongkos_kirim,
+                    subtotal, total, metode_bayar, catatan, status_pesanan
+                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'menunggu')"
+            );
+            $stmtIns->execute([
+                $kodePesanan, $penggunaIdInsert, $nama, $telepon,
+                $alamat, $kota, $provinsi,
+                $lat, $lng, $jarakKm, $ongkir,
+                $subtotalDb, $total, $metodeBayar, $catatanSimpan,
+            ]);
+        }
+
+        $pesananId = (int)$db->lastInsertId();
+
+        // Insert detail_pesanan (trigger trg_kurangi_stok otomatis mengurangi stok & log_stok)
+        $stmtDet = $db->prepare(
+            'INSERT INTO detail_pesanan (pesanan_id, produk_id, nama_produk, harga, jumlah, subtotal)
+             VALUES (?, ?, ?, ?, ?, ?)'
+        );
+        foreach ($verifiedItems as $vi) {
+            $stmtDet->execute([
+                $pesananId, $vi['produk_id'], $vi['nama'], $vi['harga'], $vi['jumlah'], $vi['subtotal']
+            ]);
+        }
+
+        // Kosongkan keranjang
+        if ($pengguna) {
+            $db->prepare('DELETE FROM keranjang WHERE pengguna_id = ?')->execute([$pengguna['id']]);
+        } else {
+            unset($_SESSION['guest_cart']);
+            simpanAksesPesananGuest($pesananId, (string)$guestToken);
+        }
+
+        $db->commit();
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) {
+            $db->rollBack();
+        }
+        error_log('[Checkout Error] ' . $e->getMessage());
+        $msg = $e instanceof RuntimeException
+            ? $e->getMessage()
+            : 'Terjadi kesalahan sistem saat memproses pesanan. Silakan coba lagi atau hubungi CS.';
+        redirectDenganPesan(APP_URL . '/checkout.php', 'error', $msg);
+    }
+
+    $items    = $verifiedItems;
+    $subtotal = $subtotalDb;
+    $redirectBayar = APP_URL . '/pembayaran.php?id=' . $pesananId . ($guestToken ? '&token=' . urlencode($guestToken) : '');
+
+    if ($metodeBayar === 'midtrans') {
+        if ($total <= 0 || !$kodePesanan) {
+            header('Location: ' . $redirectBayar);
+            exit;
+        }
+
+        $snapUrl   = MIDTRANS_IS_PROD
+            ? 'https://app.midtrans.com/snap/v1/transactions'
+            : 'https://app.sandbox.midtrans.com/snap/v1/transactions';
+        $serverKey = base64_encode(MIDTRANS_SERVER_KEY . ':');
+
+        $payload = [
+            'transaction_details' => [
+                'order_id'     => $kodePesanan,
+                'gross_amount' => (int)$total,
+            ],
+            'customer_details' => [
+                'first_name' => $nama,
+                'phone'      => $telepon,
+                'email'      => $emailPenerima !== '' ? $emailPenerima : 'tamu@tbagungjaya.com',
+            ],
+            'item_details' => array_map(function ($i) {
+                return [
+                    'id'       => $i['produk_id'],
+                    'price'    => (int)$i['harga'],
+                    'quantity' => (int)$i['jumlah'],
+                    'name'     => substr($i['nama'], 0, 50),
+                ];
+            }, $items),
+            'callbacks' => [
+                'finish' => APP_URL . '/pesanan.php?bayar=1&kode=' . urlencode($kodePesanan),
+            ],
         ];
-    }
 
-    // CURL REQUEST
-    $ch = curl_init($snapUrl);
+        if ($ongkir > 0) {
+            $payload['item_details'][] = [
+                'id'       => 'ONGKIR',
+                'price'    => (int)$ongkir,
+                'quantity' => 1,
+                'name'     => 'Ongkos Kirim',
+            ];
+        }
 
-    curl_setopt_array($ch, [
-        CURLOPT_POST => true,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 15,
-        CURLOPT_HTTPHEADER => [
-            'Content-Type: application/json',
-            'Accept: application/json',
-            'Authorization: Basic ' . $serverKey
-        ],
-        CURLOPT_POSTFIELDS => json_encode($payload)
-    ]);
+        $ch = curl_init($snapUrl);
+        curl_setopt_array($ch, [
+            CURLOPT_POST           => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => 15,
+            CURLOPT_HTTPHEADER     => [
+                'Content-Type: application/json',
+                'Accept: application/json',
+                'Authorization: Basic ' . $serverKey,
+            ],
+            CURLOPT_POSTFIELDS => json_encode($payload),
+        ]);
 
-    $response = curl_exec($ch);
+        $response = curl_exec($ch);
+        if (curl_errno($ch)) {
+            error_log('Midtrans CURL Error: ' . curl_error($ch));
+            curl_close($ch);
+            header('Location: ' . $redirectBayar);
+            exit;
+        }
 
-    // ERROR HANDLING
-    if (curl_errno($ch)) {
-        $curlErr = curl_error($ch);
+        $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
-        error_log('Midtrans CURL Error: ' . $curlErr);
-        // Pesanan sudah terbuat — arahkan ke pembayaran, bukan balik ke checkout
-        header('Location: ' . APP_URL . '/pembayaran.php?id=' . $pesananId);
+        $result = json_decode($response, true);
+
+        if ($http_code === 201 && isset($result['token'])) {
+            $db->prepare('UPDATE pesanan SET midtrans_order_id=?, midtrans_token=? WHERE id=?')
+               ->execute([$kodePesanan, $result['token'], $pesananId]);
+        } else {
+            error_log('Midtrans Error ' . $http_code . ': ' . $response);
+        }
+
+        header('Location: ' . $redirectBayar);
         exit;
     }
 
-    $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    $result = json_decode($response, true);
-
-    // VALIDASI RESPONSE MIDTRANS
-    if ($http_code !== 201) {
-        error_log('Midtrans Error ' . $http_code . ': ' . $response);
-        // Pesanan sudah terbuat — arahkan ke pembayaran, bukan balik ke checkout
-        header('Location: ' . APP_URL . '/pembayaran.php?id=' . $pesananId);
-        exit;
-    }
-
-    if (!isset($result['token'])) {
-        error_log('Midtrans: token tidak ada dalam respons: ' . $response);
-        // Pesanan sudah terbuat — arahkan ke pembayaran, bukan balik ke checkout
-        header('Location: ' . APP_URL . '/pembayaran.php?id=' . $pesananId);
-        exit;
-    }
-
-    // SIMPAN TOKEN
-    $snapToken = $result['token'];
-
-    $db->prepare('UPDATE pesanan SET midtrans_order_id=?, midtrans_token=? WHERE id=?')
-       ->execute([$kodePesanan, $snapToken, $pesananId]);
-
-    // REDIRECT KE PEMBAYARAN
-    header('Location: ' . APP_URL . '/pembayaran.php?id=' . $pesananId);
-    exit;
-}
-
-    // ---- TRANSFER MANUAL: redirect ke halaman pembayaran ----
-    header('Location: ' . APP_URL . '/pembayaran.php?id=' . $pesananId);
+    header('Location: ' . $redirectBayar);
     exit;
 }
 
 $checkoutErrors = $_SESSION['checkout_error'] ?? [];
-$checkoutInput  = $_SESSION['checkout_input']  ?? [];
+$checkoutInput  = $_SESSION['checkout_input'] ?? [];
 unset($_SESSION['checkout_error'], $_SESSION['checkout_input']);
 
-// Helper: ambil nilai input (prioritas: POST tersimpan > data profil)
 $val = fn(string $key, string $fallback = '') =>
-    htmlspecialchars($checkoutInput[$key] ?? $fallback, ENT_QUOTES, 'UTF-8');
+    htmlspecialchars((string)($checkoutInput[$key] ?? $fallback), ENT_QUOTES, 'UTF-8');
+
+$metodeDefault = $checkoutInput['metode_pengiriman'] ?? ($memenuhiMinKirim ? 'kirim' : 'ambil');
 $pageTitle = 'Checkout';
 require_once __DIR__ . '/includes/header.php';
-
 ?>
 
-<!-- Leaflet CSS — dari cdnjs, gratis tanpa API key -->
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
 .leaflet-pane        { z-index: 400 !important; }
@@ -246,7 +366,6 @@ require_once __DIR__ . '/includes/header.php';
     background: #e8f4f8;
 }
 
-/* Autocomplete dropdown Nominatim */
 .ac-dropdown {
     position: absolute;
     width: 100%; top: 100%; left: 0;
@@ -276,7 +395,6 @@ require_once __DIR__ . '/includes/header.php';
 .ac-item .ac-main    { font-weight: 600; color: var(--secondary); font-size: 13px; }
 .ac-item .ac-sub     { color: var(--gray); font-size: 11px; margin-top: 2px; }
 
-/* Kotak hasil ongkir */
 #ongkir-result {
     background: linear-gradient(135deg, #1e293b, #0f172a);
     border-radius: var(--radius);
@@ -288,10 +406,9 @@ require_once __DIR__ . '/includes/header.php';
 #ongkir-result.gratis {
     background: linear-gradient(135deg, #065f46, #047857);
 }
-#ongkir-result .jarak-info { font-size: 13px; opacity: .8; }
+#ongkir-result .jarak-info { font-size: 13px; opacity: .85; }
 #ongkir-result .ongkir-nominal { font-size: 24px; font-weight: 800; }
 
-/* Spinner loading saat hitung rute */
 #rute-loading {
     display: none;
     font-size: 12px;
@@ -299,6 +416,22 @@ require_once __DIR__ . '/includes/header.php';
     align-items: center;
     gap: 6px;
     margin-top: 8px;
+}
+
+.opsi-pengiriman-card {
+    border: 2px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    cursor: pointer;
+    transition: all .2s;
+    height: 100%;
+    background: #fff;
+}
+.opsi-pengiriman-card:hover { border-color: #f59e0b; }
+.opsi-pengiriman-card.selected {
+    border-color: #f59e0b;
+    background: #fffbeb;
+    box-shadow: 0 4px 14px rgba(245,158,11,.15);
 }
 </style>
 
@@ -311,6 +444,16 @@ require_once __DIR__ . '/includes/header.php';
         </ol>
     </nav>
 
+    <?php if ($isGuest): ?>
+        <div class="alert alert-success d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+            <div>
+                <i class="fas fa-bolt me-2"></i>
+                <strong>Checkout Cepat Tanpa Login!</strong> Anda tidak perlu membuat akun untuk memesan. Simpan kode pesanan setelah transaksi untuk melacak pengiriman.
+            </div>
+            <a href="auth/login.php" class="btn btn-sm btn-outline-success fw-600">Sudah Punya Akun? Masuk</a>
+        </div>
+    <?php endif ?>
+
     <?php if (!empty($checkoutErrors)): ?>
         <div class="alert alert-danger">
             <ul class="mb-0">
@@ -321,8 +464,8 @@ require_once __DIR__ . '/includes/header.php';
 
     <form method="POST" id="formCheckout" data-validate-form>
         <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
-        <input type="hidden" name="lat"      id="hidLat"    value="">
-        <input type="hidden" name="lng"      id="hidLng"    value="">
+        <input type="hidden" name="lat"      id="hidLat"    value="<?= TOKO_LAT ?>">
+        <input type="hidden" name="lng"      id="hidLng"    value="<?= TOKO_LNG ?>">
         <input type="hidden" name="jarak_km" id="hidJarak"  value="0">
         <input type="hidden" name="ongkir"   id="hidOngkir" value="0">
 
@@ -331,27 +474,103 @@ require_once __DIR__ . '/includes/header.php';
             <!-- ====== KIRI: FORM ====== -->
             <div class="col-lg-7">
 
-                <!-- Alamat Pengiriman -->
+                <!-- 1. Metode Penerimaan & SOP Minimal Order -->
                 <div class="checkout-section">
-                    <h5><i class="fas fa-map-marker-alt me-2"></i>Alamat Pengiriman</h5>
+                    <h5><i class="fas fa-shipping-fast me-2"></i>Pilih Metode Penerimaan</h5>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <div class="opsi-pengiriman-card <?= $metodeDefault === 'kirim' ? 'selected' : '' ?>"
+                                 id="card-kirim" onclick="pilihPengiriman('kirim')">
+                                <input type="radio" name="metode_pengiriman" value="kirim" id="radioKirim" class="d-none"
+                                       <?= $metodeDefault === 'kirim' ? 'checked' : '' ?>>
+                                <div class="d-flex align-items-start gap-2">
+                                    <i class="fas fa-truck fa-lg text-warning mt-1"></i>
+                                    <div>
+                                        <div class="fw-700">Diantar Armada Toko</div>
+                                        <div class="small text-muted">
+                                            <?php if ($memenuhiMinKirim): ?>
+                                                Gratis ongkir untuk pesanan mulai <?= formatRupiah($minOrderKirim) ?>
+                                            <?php else: ?>
+                                                Ongkir dihitung berdasarkan jarak; gratis mulai <?= formatRupiah($minOrderKirim) ?>
+                                            <?php endif ?>
+                                        </div>
+                                        <div class="mt-2">
+                                            <?php if ($memenuhiMinKirim): ?>
+                                                <span class="badge bg-success">Gratis Ongkir ✓</span>
+                                            <?php else: ?>
+                                                <span class="badge bg-warning text-dark">Ongkir dibayar sesuai jarak</span>
+                                            <?php endif ?>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="opsi-pengiriman-card <?= $metodeDefault === 'ambil' ? 'selected' : '' ?>"
+                                 id="card-ambil" onclick="pilihPengiriman('ambil')">
+                                <input type="radio" name="metode_pengiriman" value="ambil" id="radioAmbil" class="d-none"
+                                       <?= $metodeDefault === 'ambil' ? 'checked' : '' ?>>
+                                <div class="d-flex align-items-start gap-2">
+                                    <i class="fas fa-store fa-lg text-success mt-1"></i>
+                                    <div>
+                                        <div class="fw-700">Ambil Sendiri di Toko</div>
+                                        <div class="small text-muted">Ambil langsung di <?= TOKO_ALAMAT ?></div>
+                                        <div class="mt-2">
+                                            <span class="badge bg-success">Tanpa Minimal Order · Ongkir Rp 0</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
 
+                    <?php if (!$memenuhiMinKirim): ?>
+                        <div class="alert alert-info small mt-3 mb-0">
+                            <i class="fas fa-info-circle me-1"></i>
+                            Layanan antar tetap tersedia dan ongkir dihitung berdasarkan jarak.
+                            Tambah belanja <strong><?= formatRupiah($kurangMinKirim) ?></strong> agar ongkir gratis, atau pilih <strong>Ambil Sendiri di Toko</strong>.
+                        </div>
+                    <?php else: ?>
+                        <div class="alert alert-success small mt-3 mb-0">
+                            <i class="fas fa-check-circle me-1"></i>
+                            Subtotal memenuhi ambang gratis ongkir <?= formatRupiah($minOrderKirim) ?> untuk layanan antar.
+                        </div>
+                    <?php endif ?>
+                </div>
+
+                <!-- 2. Data Penerima -->
+                <div class="checkout-section">
+                    <h5><i class="fas fa-user me-2"></i>Data Penerima <?= $isGuest ? '(Tanpa Akun)' : '' ?></h5>
                     <div class="row g-3">
                         <div class="col-md-6">
                             <label class="form-label">Nama Penerima *</label>
                             <input type="text" name="nama_penerima" class="form-control" required
-                                   value="<?= $val('nama_penerima', $pengguna['nama']) ?>"
+                                   value="<?= $val('nama_penerima', $pengguna['nama'] ?? '') ?>"
                                    pattern="[a-zA-Z\s]+" title="Hanya huruf dan spasi"
                                    data-validate="nama" data-label="Nama Penerima">
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label">Nomor Telepon *</label>
+                            <label class="form-label">Nomor Telepon / WhatsApp *</label>
                             <input type="tel" name="telepon_penerima" class="form-control" required
                                    value="<?= $val('telepon_penerima', $pengguna['telepon'] ?? '') ?>"
                                    pattern="(08|628)[0-9]{8,13}" title="Diawali 08 atau 628, 10-15 digit"
                                    data-validate="telepon" data-label="Nomor Telepon">
+                            <div class="form-text">Digunakan untuk konfirmasi kurir &amp; melacak pesanan.</div>
                         </div>
+                        <div class="col-12">
+                            <label class="form-label">Email <span class="text-muted small">(Opsional — untuk bukti pembayaran)</span></label>
+                            <input type="email" name="email_penerima" class="form-control"
+                                   placeholder="email@contoh.com (boleh dikosongkan)"
+                                   value="<?= $val('email_penerima', $pengguna['email'] ?? '') ?>">
+                        </div>
+                    </div>
+                </div>
 
-                        <!-- Pencarian alamat dengan Nominatim autocomplete -->
+                <!-- 3. Alamat & Peta Pengiriman (muncul saat metode = kirim) -->
+                <div class="checkout-section" id="blok-alamat-kirim">
+                    <h5><i class="fas fa-map-marker-alt me-2"></i>Alamat &amp; Titik Pengiriman</h5>
+
+                    <div class="row g-3">
                         <div class="col-12">
                             <div class="position-relative">
                                 <div class="input-group">
@@ -361,9 +580,7 @@ require_once __DIR__ . '/includes/header.php';
                                     <input type="text" id="inputCari" class="form-control border-start-0"
                                            placeholder="Ketik nama jalan, kelurahan, kota..."
                                            autocomplete="off">
-                                    <button type="button" class="btn btn-warning" id="btnCari">
-                                        Cari
-                                    </button>
+                                    <button type="button" class="btn btn-warning" id="btnCari">Cari</button>
                                 </div>
                                 <div class="ac-dropdown" id="acDropdown"></div>
                             </div>
@@ -371,15 +588,15 @@ require_once __DIR__ . '/includes/header.php';
 
                         <div class="col-12">
                             <label class="form-label">Alamat Lengkap *</label>
-                            <input type="text" name="alamat" id="inpAlamat" class="form-control" required
+                            <input type="text" name="alamat" id="inpAlamat" class="form-control"
                                    placeholder="Terisi otomatis saat Anda pilih lokasi di peta"
                                    value="<?= $val('alamat', $pengguna['alamat'] ?? '') ?>">
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label">Kota *</label>
-                            <input type="text" name="kota" id="inpKota" class="form-control" required
+                            <label class="form-label">Kota / Kabupaten *</label>
+                            <input type="text" name="kota" id="inpKota" class="form-control"
                                    value="<?= $val('kota', $pengguna['kota'] ?? '') ?>"
-                                   data-validate="kota" data-label="Kota">
+                                   data-validate="kota" data-label="Kota" data-required="false">
                         </div>
                         <div class="col-md-6">
                             <label class="form-label">Provinsi</label>
@@ -389,15 +606,14 @@ require_once __DIR__ . '/includes/header.php';
                         </div>
                     </div>
 
-                    <!-- ====== PETA LEAFLET + OPENSTREETMAP ====== -->
+                    <!-- PETA LEAFLET + OPENSTREETMAP -->
                     <div class="mt-3">
                         <div class="d-flex justify-content-between align-items-center mb-1">
                             <label class="form-label mb-0 fw-600">
                                 <i class="fas fa-map me-1 text-warning"></i>
                                 Pilih Lokasi di Peta
                             </label>
-                            <button type="button" class="btn btn-sm btn-outline-success"
-                                    onclick="gunakanLokasiku()">
+                            <button type="button" class="btn btn-sm btn-outline-success" onclick="gunakanLokasiku()">
                                 <i class="fas fa-location-arrow me-1"></i>Lokasi Saya
                             </button>
                         </div>
@@ -407,13 +623,11 @@ require_once __DIR__ . '/includes/header.php';
                             Klik peta untuk menentukan titik pengiriman · Pin merah bisa digeser untuk presisi lebih baik
                         </div>
 
-                        <!-- Loading rute -->
                         <div id="rute-loading">
                             <i class="fas fa-spinner fa-spin text-warning"></i>
-                            Menghitung rute & ongkos kirim...
+                            Menghitung rute &amp; ongkos kirim...
                         </div>
 
-                        <!-- Hasil ongkir -->
                         <div id="ongkir-result" class="d-none">
                             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
                                 <div>
@@ -423,7 +637,7 @@ require_once __DIR__ . '/includes/header.php';
                                     <div class="jarak-info">
                                         Jarak: <strong id="txt-jarak">–</strong>
                                         &nbsp;·&nbsp;
-                                        Estimasi: <strong id="txt-durasi">–</strong>
+                                        Waktu tempuh: <strong id="txt-durasi">–</strong>
                                     </div>
                                 </div>
                                 <div class="text-end">
@@ -435,7 +649,18 @@ require_once __DIR__ . '/includes/header.php';
                     </div>
                 </div>
 
-                <!-- Metode Pembayaran -->
+                <!-- Info Lokasi Toko (muncul saat metode = ambil) -->
+                <div class="checkout-section d-none" id="blok-ambil-toko">
+                    <h5><i class="fas fa-store me-2"></i>Lokasi Pengambilan Barang</h5>
+                    <div class="alert alert-light border mb-0">
+                        <div class="fw-700"><?= APP_NAME ?></div>
+                        <div class="small text-muted mt-1"><i class="fas fa-map-marker-alt text-warning me-1"></i><?= TOKO_ALAMAT ?></div>
+                        <div class="small text-muted"><i class="fas fa-clock text-warning me-1"></i>Jam Operasional: Senin–Sabtu, 07.00–17.00 WIB</div>
+                        <div class="small text-success fw-600 mt-2"><i class="fas fa-check-circle me-1"></i>Tunjukkan Kode Pesanan kepada petugas kasir/gudang saat mengambil barang.</div>
+                    </div>
+                </div>
+
+                <!-- 4. Metode Pembayaran -->
                 <div class="checkout-section">
                     <h5><i class="fas fa-credit-card me-2"></i>Metode Pembayaran</h5>
                     <div class="row g-3">
@@ -448,10 +673,6 @@ require_once __DIR__ . '/includes/header.php';
                                         <div class="fw-700">Bayar Online</div>
                                         <div class="text-muted small">GoPay, OVO, QRIS, VA, CC</div>
                                     </div>
-                                </div>
-                                <div class="mt-2">
-                                    <!-- <span class="badge bg-success">Midtrans</span>
-                                    <span class="badge bg-info">Aman</span> -->
                                 </div>
                             </div>
                         </div>
@@ -473,32 +694,40 @@ require_once __DIR__ . '/includes/header.php';
                     </div>
                 </div>
 
-                <!-- Catatan -->
+                <!-- 5. Catatan -->
                 <div class="checkout-section">
                     <h5><i class="fas fa-sticky-note me-2"></i>Catatan (Opsional)</h5>
                     <textarea name="catatan" class="form-control" rows="3"
-                              placeholder="Catatan tambahan untuk kurir..."></textarea>
+                              placeholder="Contoh: Kirim pagi, patokan dekat masjid, dll..."><?= $val('catatan') ?></textarea>
                 </div>
             </div>
 
             <!-- ====== KANAN: RINGKASAN ====== -->
             <div class="col-lg-5">
                 <div class="order-summary">
-                    <h5 class="fw-700 mb-3">Ringkasan Pesanan</h5>
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h5 class="fw-700 mb-0">Ringkasan Pesanan</h5>
+                        <span class="badge bg-warning text-dark">
+                            <?= $totalJenis ?> jenis · <?= $totalBarang ?> barang
+                        </span>
+                    </div>
+
                     <?php foreach ($items as $i): ?>
                         <div class="d-flex justify-content-between align-items-start mb-2 small">
                             <div class="d-flex gap-2 align-items-center flex-grow-1">
-                                <img src="<?= $i['gambar_utama'] ? UPLOAD_URL.$i['gambar_utama'] : 'https://via.placeholder.com/40' ?>"
+                                <img src="<?= $i['gambar_utama'] ? UPLOAD_URL . $i['gambar_utama'] : 'https://via.placeholder.com/40' ?>"
                                      style="width:40px;height:40px;object-fit:cover;border-radius:6px">
                                 <div>
                                     <div class="fw-600" style="font-size:12px"><?= bersihkan($i['nama']) ?></div>
-                                    <div class="text-muted"><?= $i['jumlah'] ?> × <?= formatRupiah($i['harga']) ?></div>
+                                    <div class="text-muted"><?= $i['jumlah'] ?> <?= bersihkan($i['satuan']) ?> × <?= formatRupiah($i['harga']) ?></div>
                                 </div>
                             </div>
                             <div class="fw-600 text-nowrap"><?= formatRupiah($i['jumlah'] * $i['harga']) ?></div>
                         </div>
                     <?php endforeach ?>
                     <hr>
+                    <div class="summary-row"><span>Jumlah Total Barang</span><span class="fw-600"><?= $totalBarang ?> unit (<?= $totalJenis ?> produk)</span></div>
+                    <div class="summary-row"><span>Total Berat Muatan</span><span><?= number_format($totalBerat, 1) ?> kg</span></div>
                     <div class="summary-row"><span>Subtotal</span><span><?= formatRupiah($subtotal) ?></span></div>
                     <div class="summary-row">
                         <span>Ongkos Kirim</span>
@@ -509,15 +738,21 @@ require_once __DIR__ . '/includes/header.php';
                         <span>Total Pembayaran</span>
                         <span id="total-summary"><?= formatRupiah($subtotal) ?></span>
                     </div>
-                    <button type="submit" class="btn btn-warning w-100 py-2 mt-3 fw-700" id="btnCheckout">
-                        <i class="fas fa-lock me-2"></i>Buat Pesanan
-                    </button>
-                    <p class="text-center text-muted mt-2" style="font-size:11px">
-                        <i class="fas fa-shield-alt me-1"></i>Transaksi Anda dilindungi enkripsi SSL
-                    </p>
-                    <div class="alert alert-light border mt-3 p-2 small mb-0">
-                        <i class="fas fa-box me-1"></i>Total berat: <?= number_format($totalBerat, 1) ?> kg
+
+                    <!-- Estimasi Pengiriman Ditentukan Admin -->
+                    <div class="alert alert-info border-0 mt-3 mb-3 p-3 small" style="background:#eff6ff">
+                        <div class="fw-700 text-primary mb-1">
+                            <i class="fas fa-clock me-1"></i>Estimasi Pengiriman / Pengambilan
+                        </div>
+                        <div class="text-dark">Waktu akan diinformasikan admin setelah pesanan dikonfirmasi.</div>
                     </div>
+
+                    <button type="submit" class="btn btn-warning w-100 py-2 fw-700" id="btnCheckout">
+                        <i class="fas fa-lock me-2"></i>Buat Pesanan Sekarang
+                    </button>
+                    <p class="text-center text-muted mt-2 mb-0" style="font-size:11px">
+                        <i class="fas fa-shield-alt me-1"></i>Transaksi Anda aman · Bisa langsung pesan tanpa login
+                    </p>
                 </div>
             </div>
 
@@ -525,32 +760,66 @@ require_once __DIR__ . '/includes/header.php';
     </form>
 </div>
 
-<!-- Leaflet JS — gratis, tanpa API key -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 'use strict';
 
-// ---------- Konstanta dari PHP ----------
 const TOKO_LAT         = <?= TOKO_LAT ?>;
 const TOKO_LNG         = <?= TOKO_LNG ?>;
-const ONGKIR_PER_KM    = <?= ONGKIR_PER_KM ?>;
-const ONGKIR_MINIMUM   = <?= ONGKIR_MINIMUM ?>;
-const ONGKIR_GRATIS_KM = <?= ONGKIR_GRATIS_KM ?>;
-const SUBTOTAL         = <?= $subtotal ?>;
+const ONGKIR_PER_KM    = <?= (float)$ongkirCfg['per_km'] ?>;
+const ONGKIR_MINIMUM   = <?= (float)$ongkirCfg['minimum'] ?>;
+const MIN_ORDER_KIRIM  = <?= (float)$minOrderKirim ?>;
+const SUBTOTAL         = <?= (float)$subtotal ?>;
 const TOKO_ALAMAT_STR  = <?= json_encode(TOKO_ALAMAT) ?>;
 
+let metodePengirimanAktif = <?= json_encode($metodeDefault) ?>;
+let ongkirTerakhir        = 0;
+let jarakTerakhir         = 0;
+
 const fmtRp = n => 'Rp ' + Math.round(n).toLocaleString('id-ID');
-const hitungOngkir = km => km <= ONGKIR_GRATIS_KM ? 0 : Math.max(Math.round(km * ONGKIR_PER_KM), ONGKIR_MINIMUM);
+const hitungOngkirJs = km => SUBTOTAL >= MIN_ORDER_KIRIM ? 0 : Math.max(Math.round(km * ONGKIR_PER_KM), ONGKIR_MINIMUM);
+
+function pilihPengiriman(metode) {
+    metodePengirimanAktif = metode;
+    document.getElementById('radioKirim').checked = (metode === 'kirim');
+    document.getElementById('radioAmbil').checked = (metode === 'ambil');
+    document.getElementById('card-kirim').classList.toggle('selected', metode === 'kirim');
+    document.getElementById('card-ambil').classList.toggle('selected', metode === 'ambil');
+
+    const blokAlamat = document.getElementById('blok-alamat-kirim');
+    const blokAmbil  = document.getElementById('blok-ambil-toko');
+
+    if (metode === 'ambil') {
+        blokAlamat.classList.add('d-none');
+        blokAmbil.classList.remove('d-none');
+        document.getElementById('hidOngkir').value = '0';
+        document.getElementById('hidJarak').value  = '0';
+        document.getElementById('ongkir-summary').innerHTML = '<span class="badge bg-success">GRATIS (Ambil di Toko)</span>';
+        document.getElementById('total-summary').textContent = fmtRp(SUBTOTAL);
+    } else {
+        blokAlamat.classList.remove('d-none');
+        blokAmbil.classList.add('d-none');
+        setTimeout(() => map.invalidateSize(), 150);
+        ongkirTerakhir = hitungOngkirJs(jarakTerakhir);
+        document.getElementById('hidOngkir').value = Math.round(ongkirTerakhir);
+        document.getElementById('hidJarak').value  = jarakTerakhir.toFixed(2);
+        if (jarakTerakhir > 0) {
+            document.getElementById('ongkir-summary').textContent = ongkirTerakhir === 0 ? 'GRATIS 🎉' : fmtRp(ongkirTerakhir);
+            document.getElementById('total-summary').textContent  = fmtRp(SUBTOTAL + ongkirTerakhir);
+        } else {
+            document.getElementById('ongkir-summary').textContent = ongkirTerakhir === 0 ? 'GRATIS 🎉' : fmtRp(ongkirTerakhir);
+            document.getElementById('total-summary').textContent  = fmtRp(SUBTOTAL + ongkirTerakhir);
+        }
+    }
+}
 
 // ---------- Inisialisasi Peta Leaflet + OpenStreetMap ----------
 const map = L.map('map-checkout', { center: [TOKO_LAT, TOKO_LNG], zoom: 13 });
-
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '© <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>',
     maxZoom: 19,
 }).addTo(map);
 
-// Marker toko — ikon kuning
 const mkToko = L.divIcon({
     className: '',
     html: `<div style="width:34px;height:34px;background:#f59e0b;border-radius:50% 50% 50% 0;
@@ -563,7 +832,6 @@ L.marker([TOKO_LAT, TOKO_LNG], { icon: mkToko })
  .addTo(map)
  .bindPopup(`<b>🏪 TB Agung Jaya</b><br><small>${TOKO_ALAMAT_STR}</small>`);
 
-// Marker tujuan — ikon merah, bisa digeser
 const mkTujuan = L.divIcon({
     className: '',
     html: `<div style="width:30px;height:30px;background:#ef4444;border-radius:50% 50% 50% 0;
@@ -574,7 +842,6 @@ const mkTujuan = L.divIcon({
 let markerTujuan = null;
 let garisRute    = null;
 
-// ---------- Set titik tujuan ----------
 async function setTujuan(lat, lng, alamatStr = null) {
     if (markerTujuan) map.removeLayer(markerTujuan);
     if (garisRute)    map.removeLayer(garisRute);
@@ -591,37 +858,29 @@ async function setTujuan(lat, lng, alamatStr = null) {
     document.getElementById('hidLat').value = lat.toFixed(7);
     document.getElementById('hidLng').value = lng.toFixed(7);
 
-    // Reverse geocode jika tidak ada alamat
     if (!alamatStr) alamatStr = await reverseGeocode(lat, lng);
-    if (alamatStr)  {
-        document.getElementById('inpAlamat').value = alamatStr;
-    }
+    if (alamatStr)  document.getElementById('inpAlamat').value = alamatStr;
 
     map.fitBounds([[TOKO_LAT, TOKO_LNG],[lat, lng]], { padding:[50,50] });
 
-    // Hitung rute
     document.getElementById('rute-loading').style.display = 'flex';
     await hitungRuteOSRM(lat, lng);
     document.getElementById('rute-loading').style.display = 'none';
 }
 
-// ---------- OSRM: Hitung rute nyata (gratis, tanpa key) ----------
 async function hitungRuteOSRM(lat2, lng2) {
     try {
         const url = `https://router.project-osrm.org/route/v1/driving/` +
-                    `${TOKO_LNG},${TOKO_LAT};${lng2},${lat2}` +
-                    `?overview=full&geometries=geojson`;
+                    `${TOKO_LNG},${TOKO_LAT};${lng2},${lat2}?overview=full&geometries=geojson`;
         const res  = await fetch(url, { signal: AbortSignal.timeout(8000) });
         const data = await res.json();
-
         if (data.code !== 'Ok') throw new Error('OSRM: ' + data.code);
 
-        const route   = data.routes[0];
-        const km      = route.distance / 1000;
-        const detik   = route.duration;
-        const ongkir  = hitungOngkir(km);
+        const route  = data.routes[0];
+        const km     = route.distance / 1000;
+        const detik  = route.duration;
+        const ongkir = hitungOngkirJs(km);
 
-        // Gambar garis rute di peta
         garisRute = L.geoJSON(route.geometry, {
             style: { color: ongkir === 0 ? '#22c55e' : '#f59e0b', weight: 4, opacity: .7 }
         }).addTo(map);
@@ -631,25 +890,23 @@ async function hitungRuteOSRM(lat2, lng2) {
         const durStr = jam > 0 ? `${jam} jam ${menit} menit` : `${menit} menit`;
 
         tampilHasil(km, durStr, ongkir);
-
     } catch {
-        // Fallback Haversine jika OSRM tidak bisa dijangkau
         fallbackHaversine(lat2, lng2);
     }
 }
 
-// ---------- Haversine fallback ----------
 function fallbackHaversine(lat2, lng2) {
     const R = 6371, toRad = x => x * Math.PI/180;
     const dLat = toRad(lat2 - TOKO_LAT), dLng = toRad(lng2 - TOKO_LNG);
     const a = Math.sin(dLat/2)**2 +
               Math.cos(toRad(TOKO_LAT))*Math.cos(toRad(lat2))*Math.sin(dLng/2)**2;
     const km = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-    tampilHasil(km, '(estimasi)', hitungOngkir(km));
+    tampilHasil(km, '(estimasi)', hitungOngkirJs(km));
 }
 
-// ---------- Tampilkan hasil ongkir ----------
 function tampilHasil(km, durStr, ongkir) {
+    jarakTerakhir  = km;
+    ongkirTerakhir = ongkir;
     document.getElementById('hidJarak').value  = km.toFixed(2);
     document.getElementById('hidOngkir').value = Math.round(ongkir);
 
@@ -660,11 +917,13 @@ function tampilHasil(km, durStr, ongkir) {
     document.getElementById('txt-jarak').textContent  = km.toFixed(1) + ' km';
     document.getElementById('txt-durasi').textContent = durStr;
     document.getElementById('txt-ongkir').textContent = ongkir === 0 ? 'GRATIS 🎉' : fmtRp(ongkir);
-    document.getElementById('ongkir-summary').textContent = ongkir === 0 ? 'GRATIS 🎉' : fmtRp(ongkir);
-    document.getElementById('total-summary').textContent  = fmtRp(SUBTOTAL + ongkir);
+
+    if (metodePengirimanAktif === 'kirim') {
+        document.getElementById('ongkir-summary').textContent = ongkir === 0 ? 'GRATIS 🎉' : fmtRp(ongkir);
+        document.getElementById('total-summary').textContent  = fmtRp(SUBTOTAL + ongkir);
+    }
 }
 
-// ---------- Nominatim: Reverse Geocoding ----------
 async function reverseGeocode(lat, lng) {
     try {
         const r = await fetch(
@@ -677,7 +936,6 @@ async function reverseGeocode(lat, lng) {
     } catch { return null; }
 }
 
-// ---------- Nominatim: Search Autocomplete ----------
 let acTimer = null;
 const inputCari = document.getElementById('inputCari');
 const dropdown  = document.getElementById('acDropdown');
@@ -699,26 +957,23 @@ document.addEventListener('click', e => {
 async function cariAlamat() {
     const q = inputCari.value.trim();
     if (q.length < 3) return;
-
     const btn = document.getElementById('btnCari');
     btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
     btn.disabled  = true;
 
     try {
-        const url  = `https://nominatim.openstreetmap.org/search` +
-                     `?q=${encodeURIComponent(q)}&format=json&addressdetails=1&limit=6&countrycodes=id&accept-language=id`;
+        const url  = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&addressdetails=1&limit=6&countrycodes=id&accept-language=id`;
         const res  = await fetch(url, { headers:{'Accept-Language':'id'} });
         const data = await res.json();
-
         dropdown.innerHTML = '';
 
         if (!data.length) {
             dropdown.innerHTML = `<div class="ac-item"><div class="ac-sub">Tidak ditemukan. Coba kata kunci lain.</div></div>`;
         } else {
             data.forEach(item => {
-                const el   = document.createElement('div');
+                const el  = document.createElement('div');
                 el.className = 'ac-item';
-                const bag  = item.display_name.split(',');
+                const bag = item.display_name.split(',');
                 el.innerHTML = `
                     <i class="fas fa-map-marker-alt ac-icon"></i>
                     <div>
@@ -743,7 +998,6 @@ async function cariAlamat() {
     }
 }
 
-// ---------- Isi kota & provinsi ----------
 function isiKotaProv(addr) {
     if (!addr) return;
     const kota = addr.city||addr.regency||addr.county||addr.town||addr.village||'';
@@ -752,71 +1006,48 @@ function isiKotaProv(addr) {
     if (prov) document.getElementById('inpProvinsi').value = prov;
 }
 
-// ---------- Klik peta ----------
 map.on('click', e => setTujuan(e.latlng.lat, e.latlng.lng));
 
-// ---------- Tombol "Lokasi Saya" ----------
 function gunakanLokasiku() {
     if (!navigator.geolocation) {
         Swal.fire('Tidak Didukung', 'Browser Anda tidak mendukung fitur geolokasi.', 'warning');
         return;
     }
-    Swal.fire({
-        title: 'Mengambil Lokasi...',
-        text: 'Mohon tunggu sebentar',
-        allowOutsideClick: false,
-        didOpen: () => Swal.showLoading(),
-    });
+    Swal.fire({ title: 'Mengambil Lokasi...', text: 'Mohon tunggu sebentar', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     navigator.geolocation.getCurrentPosition(
-        pos => {
-            Swal.close();
-            setTujuan(pos.coords.latitude, pos.coords.longitude);
-        },
+        pos => { Swal.close(); setTujuan(pos.coords.latitude, pos.coords.longitude); },
         err => {
-            Swal.fire('Gagal', {
-                1:'Izin lokasi ditolak.',
-                2:'Lokasi tidak tersedia.',
-                3:'Waktu habis.'
-            }[err.code] || 'Gagal mendapatkan lokasi.', 'warning');
+            Swal.fire('Gagal', { 1:'Izin lokasi ditolak.', 2:'Lokasi tidak tersedia.', 3:'Waktu habis.' }[err.code] || 'Gagal mendapatkan lokasi.', 'warning');
         },
         { timeout:10000, enableHighAccuracy:true }
     );
 }
 
-// ---------- Pilih metode bayar ----------
 function pilihMetode(val, el) {
     document.querySelectorAll('.metode-bayar-item').forEach(e => e.classList.remove('selected'));
     el.classList.add('selected');
     document.getElementById(val).checked = true;
 }
 
-// ---------- Validasi sebelum submit ----------
+// Init tampilan sesuai pilihan default
+pilihPengiriman(metodePengirimanAktif);
+
 document.getElementById('formCheckout').addEventListener('submit', function(e) {
-
-    // Validasi alamat & kota wajib diisi sebelum submit
-    const alamatVal = document.getElementById('inpAlamat').value.trim();
-    const kotaVal   = document.getElementById('inpKota').value.trim();
-    if (!alamatVal || !kotaVal) {
-        e.preventDefault();
-        Swal.fire({
-            icon: 'warning',
-            title: 'Alamat Belum Lengkap',
-            text: 'Isi kolom Alamat Lengkap dan Kota terlebih dahulu.',
-            confirmButtonColor: '#f59e0b',
-        });
-        return;
+    if (metodePengirimanAktif === 'kirim') {
+        const alamatVal = document.getElementById('inpAlamat').value.trim();
+        const kotaVal   = document.getElementById('inpKota').value.trim();
+        if (!alamatVal || !kotaVal) {
+            e.preventDefault();
+            Swal.fire({
+                icon: 'warning',
+                title: 'Alamat Belum Lengkap',
+                text: 'Isi kolom Alamat Lengkap dan Kota/Kabupaten terlebih dahulu (atau klik titik di peta).',
+                confirmButtonColor: '#f59e0b',
+            });
+            return;
+        }
     }
 
-    // Jika belum pilih lokasi di peta: set koordinat toko sebagai default
-    // Ongkir akan dihitung 0 (bisa disesuaikan di backend)
-    if (!document.getElementById('hidLat').value) {
-        document.getElementById('hidLat').value   = TOKO_LAT;
-        document.getElementById('hidLng').value   = TOKO_LNG;
-        document.getElementById('hidJarak').value = '0';
-        document.getElementById('hidOngkir').value = '0';
-    }
-
-    // Validasi metode pembayaran
     if (!document.querySelector('input[name="metode_bayar"]:checked')) {
         e.preventDefault();
         Swal.fire({
@@ -827,7 +1058,6 @@ document.getElementById('formCheckout').addEventListener('submit', function(e) {
         return;
     }
 
-    // Disable tombol agar tidak dobel submit
     const btn = document.getElementById('btnCheckout');
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Memproses...';

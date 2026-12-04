@@ -8,9 +8,11 @@
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/functions.php';
 
-$jumlahKeranjang = jumlahKeranjang();
+$cartSummary     = getKeranjangSummary();
+$jumlahKeranjang = (int)$cartSummary['total_barang'];
 $kategoriList    = getKategori();
 $pengguna        = getPengguna();
+$minOrderKirim   = getMinOrderPengiriman();
 $pageTitle = isset($pageTitle) ? $pageTitle . ' — ' . APP_NAME : APP_NAME;
 
 // Tentukan halaman aktif untuk highlight nav
@@ -277,16 +279,16 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
             <a href="https://wa.me/<?= WA_NUMBER ?>" target="_blank">
                 <i class="fab fa-whatsapp me-1"></i> CS WhatsApp
             </a>
+            <a href="<?= APP_URL ?>/pesanan.php">
+                <i class="fas fa-search-location me-1"></i> Lacak Pesanan
+            </a>
             <?php if ($pengguna): ?>
-                <a href="<?= APP_URL ?>/pesanan.php">
-                    <i class="fas fa-box me-1"></i> Pesanan Saya
-                </a>
                 <a href="<?= APP_URL ?>/auth/logout.php">
                     <i class="fas fa-sign-out-alt me-1"></i> Keluar
                 </a>
             <?php else: ?>
-                <a href="<?= APP_URL ?>/auth/register.php">
-                    <i class="fas fa-user-plus me-1"></i> Daftar
+                <a href="<?= APP_URL ?>/auth/login.php">
+                    <i class="fas fa-sign-in-alt me-1"></i> Masuk
                 </a>
             <?php endif ?>
         </div>
@@ -323,11 +325,9 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
             <div class="header-actions ms-auto">
 
                 <!-- Keranjang -->
-                <a href="<?= APP_URL ?>/keranjang.php" class="btn-cart">
+                <a href="<?= APP_URL ?>/keranjang.php" class="btn-cart" title="Keranjang Belanja">
                     <i class="fas fa-shopping-cart"></i>
-                    <?php if ($jumlahKeranjang > 0): ?>
-                        <span class="badge-cart"><?= $jumlahKeranjang ?></span>
-                    <?php endif ?>
+                    <span class="badge-cart" style="display:<?= $jumlahKeranjang > 0 ? 'flex' : 'none' ?>"><?= $jumlahKeranjang ?></span>
                 </a>
 
                 <!-- ✅ TOMBOL MASUK di kanan atas -->
@@ -428,13 +428,21 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
                     </a>
                 </li>
 
+                <!-- Lacak Pesanan -->
+                <li>
+                    <a href="<?= APP_URL ?>/pesanan.php"
+                       class="<?= $halamanSaat === 'pesanan.php' ? 'aktif' : '' ?>">
+                        <i class="fas fa-truck" style="font-size:13px"></i> Lacak Pesanan
+                    </a>
+                </li>
+
                 <!-- Separator visual -->
                 <li style="flex:1"></li>
 
-                <!-- Info promosi kecil -->
+                <!-- Info SOP Pengiriman -->
                 <li>
-                    <span style="font-size:12px;color:#94a3b8;padding:0 8px">
-                        <i class="fas fa-truck me-1 text-success"></i>Gratis ongkir ≤ <?= ONGKIR_GRATIS_KM ?> km
+                    <span style="font-size:12px;color:#64748b;padding:0 8px">
+                        <i class="fas fa-info-circle me-1 text-warning"></i>Gratis ongkir antar mulai <?= formatRupiah($minOrderKirim) ?> · Di bawahnya ongkir sesuai jarak
                     </span>
                 </li>
             </ul>
@@ -465,6 +473,9 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
             </a>
             <a href="<?= APP_URL ?>/kalkulator.php">
                 <i class="fas fa-calculator text-warning"></i> Kalkulator
+            </a>
+            <a href="<?= APP_URL ?>/pesanan.php">
+                <i class="fas fa-search-location text-warning"></i> Lacak Pesanan
             </a>
 
             <div class="divider"></div>
@@ -507,6 +518,13 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
 </div>
 <script>
 const BASE_URL = "<?= APP_URL ?>";
+window.CART_STATE = <?= json_encode([
+    'jumlah_keranjang' => $cartSummary['total_barang'],
+    'total_jenis'      => $cartSummary['total_jenis'],
+    'subtotal'         => $cartSummary['subtotal'],
+    'min_order_kirim'  => $minOrderKirim,
+    'qty_map'          => $cartSummary['qty_map'],
+]) ?>;
 </script>
 <script>
 function toggleMobileMenu() {

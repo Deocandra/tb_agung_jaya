@@ -134,16 +134,34 @@ require_once __DIR__ . '/includes/header.php';
             <hr>
 
             <!-- Kontrol Jumlah & Tambah Keranjang -->
+            <?php
+            $minOrderKirimDet = getMinOrderPengiriman();
+            $ongkirCfgDet     = getOngkirConfig();
+            $qtyDiKeranjang   = (int)($cartSummary['qty_map'][$produk['id']] ?? 0);
+            ?>
             <?php if ($produk['status'] !== 'habis' && $produk['stok'] > 0): ?>
-                <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
+                <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
                     <label class="fw-600">Jumlah:</label>
                     <div class="qty-control">
-                        <button class="qty-btn" onclick="ubahQty(-1)">−</button>
+                        <button class="qty-btn" type="button" onclick="ubahQty(-1)">−</button>
                         <input type="number" id="qty" class="qty-input" value="1"
-                               min="1" max="<?= $produk['stok'] ?>">
-                        <button class="qty-btn" onclick="ubahQty(1)">+</button>
+                               min="1" max="<?= $produk['stok'] ?>" oninput="updateLiveSubtotal()">
+                        <button class="qty-btn" type="button" onclick="ubahQty(1)">+</button>
                     </div>
-                    <span class="text-muted small">Maks: <?= $produk['stok'] ?> <?= $produk['satuan'] ?></span>
+                    <span class="text-muted small">Maks: <?= $produk['stok'] ?> <?= bersihkan($produk['satuan']) ?></span>
+                    <span class="badge bg-warning text-dark fs-6" id="live-subtotal-badge">
+                        Subtotal: <?= formatRupiah($produk['harga']) ?>
+                    </span>
+                </div>
+                <div class="mb-3 d-flex align-items-center gap-2 flex-wrap">
+                    <span id="detail-cart-qty" class="badge bg-info text-dark"
+                          style="display:<?= $qtyDiKeranjang > 0 ? 'inline-block' : 'none' ?>">
+                        <i class="fas fa-shopping-cart me-1"></i>Sudah di keranjang: <?= $qtyDiKeranjang ?> <?= bersihkan($produk['satuan']) ?>
+                    </span>
+                    <span id="detail-cart-total" class="text-muted small"
+                          style="display:<?= $cartSummary['total_barang'] > 0 ? 'inline-block' : 'none' ?>">
+                        (Total keranjang: <strong><?= $cartSummary['total_barang'] ?></strong> barang · <?= formatRupiah($cartSummary['subtotal']) ?>)
+                    </span>
                 </div>
 
                 <div class="d-flex gap-2 flex-wrap">
@@ -165,18 +183,24 @@ require_once __DIR__ . '/includes/header.php';
                 </button>
             <?php endif ?>
 
-            <!-- Info pengiriman -->
+            <!-- Info Ambang Gratis Ongkir & Pengiriman -->
             <div class="row g-2 mt-3">
-                <div class="col-6">
-                    <div class="p-2 bg-light rounded d-flex align-items-center gap-2">
-                        <i class="fas fa-truck text-warning"></i>
-                        <span style="font-size:12px">Pengiriman ke seluruh Madura</span>
+                <div class="col-md-6">
+                    <div class="p-2 bg-light rounded d-flex align-items-start gap-2 h-100">
+                        <i class="fas fa-truck text-warning mt-1"></i>
+                        <div style="font-size:12px">
+                            <div class="fw-700">Layanan Pengiriman</div>
+                            <div class="text-muted">Antar tetap tersedia. Gratis ongkir mulai <strong><?= formatRupiah($minOrderKirimDet) ?></strong>; di bawahnya ongkir dihitung berdasarkan jarak. Ambil di toko juga tersedia.</div>
+                        </div>
                     </div>
                 </div>
-                <div class="col-6">
-                    <div class="p-2 bg-light rounded d-flex align-items-center gap-2">
-                        <i class="fas fa-shield-alt text-success"></i>
-                        <span style="font-size:12px">Produk bergaransi SNI</span>
+                <div class="col-md-6">
+                    <div class="p-2 bg-light rounded d-flex align-items-start gap-2 h-100">
+                        <i class="fas fa-clock text-primary mt-1"></i>
+                        <div style="font-size:12px">
+                            <div class="fw-700">Estimasi Pengiriman / Pengambilan</div>
+                            <div class="text-muted">Waktu akan diinformasikan admin setelah pesanan dikonfirmasi.</div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -217,12 +241,12 @@ require_once __DIR__ . '/includes/header.php';
             <div class="tab-pane fade" id="pengiriman">
                 <div class="row g-3">
                     <div class="col-md-6">
-                        <h6 class="fw-700"><i class="fas fa-truck me-2 text-warning"></i>Layanan Pengiriman</h6>
+                        <h6 class="fw-700"><i class="fas fa-truck me-2 text-warning"></i>SOP &amp; Layanan Pengiriman</h6>
                         <ul class="text-muted small">
-                            <li>Pengiriman menggunakan armada sendiri dan mitra ekspedisi</li>
-                            <li>Ongkos kirim dihitung otomatis berdasarkan jarak GPS</li>
-                            <li>Gratis ongkir untuk jarak ≤ <?= ONGKIR_GRATIS_KM ?> km dari toko</li>
-                            <li>Tarif: Rp <?= number_format(ONGKIR_PER_KM,0,',','.') ?>/km</li>
+                            <li><strong>Diantar Armada:</strong> Ongkir gratis jika subtotal mencapai <?= formatRupiah($minOrderKirimDet) ?>; di bawahnya <?= formatRupiah($ongkirCfgDet['per_km']) ?>/km dengan ongkir minimum <?= formatRupiah($ongkirCfgDet['minimum']) ?>.</li>
+                            <li><strong>Ambil Sendiri di Toko:</strong> Tersedia tanpa minimal belanja dan tanpa ongkos kirim.</li>
+                            <li><strong>Estimasi Pengiriman:</strong> Ditentukan admin setelah pesanan dikonfirmasi.</li>
+                            <li><strong>Batas Order Same-Day:</strong> Pembayaran terverifikasi sebelum pukul <?= bersihkan($ongkirCfgDet['cutoff']) ?> WIB (Senin–Sabtu 07.00–17.00 WIB)</li>
                         </ul>
                     </div>
                     <div class="col-md-6">
@@ -258,10 +282,14 @@ require_once __DIR__ . '/includes/header.php';
                                     <div class="nama"><?= bersihkan($s['nama']) ?></div>
                                 </a>
                                 <div class="harga"><?= formatRupiah($s['harga']) ?></div>
-                                <button class="btn btn-warning btn-add"
-                                        onclick="tambahKeranjang(<?= $s['id'] ?>, this)">
-                                    <i class="fas fa-cart-plus me-1"></i>Tambah
-                                </button>
+                                <?php $qtySerupa = (int)($cartSummary['qty_map'][$s['id']] ?? 0); ?>
+                                <div class="mb-2 mt-1">
+                                    <span id="cart-qty-badge-<?= $s['id'] ?>" class="badge bg-info text-dark"
+                                          style="display:<?= $qtySerupa > 0 ? 'inline-block' : 'none' ?>;font-size:11px">
+                                        <i class="fas fa-shopping-bag me-1"></i>Dipesan: <?= $qtySerupa ?>
+                                    </span>
+                                </div>
+                                <?= renderKartuAksiKeranjang($s, $qtySerupa) ?>
                             </div>
                         </div>
                     </div>
@@ -279,17 +307,33 @@ function gantiGambar(thumb) {
     thumb.classList.add('active');
 }
 
+const HARGA_SATUAN = <?= (float)$produk['harga'] ?>;
+const SATUAN_STR   = <?= json_encode($produk['satuan']) ?>;
+
+function updateLiveSubtotal() {
+    const inp = document.getElementById('qty');
+    if (!inp) return;
+    const max = parseInt(inp.max) || 1;
+    let val = parseInt(inp.value) || 1;
+    val = Math.max(1, Math.min(max, val));
+    const subEl = document.getElementById('live-subtotal-badge');
+    if (subEl) {
+        subEl.textContent = 'Subtotal: Rp ' + Math.round(val * HARGA_SATUAN).toLocaleString('id-ID');
+    }
+}
+
 // Kontrol jumlah
 function ubahQty(delta) {
     const inp = document.getElementById('qty');
     const max = parseInt(inp.max);
-    const val = Math.max(1, Math.min(max, parseInt(inp.value) + delta));
+    const val = Math.max(1, Math.min(max, (parseInt(inp.value) || 1) + delta));
     inp.value = val;
+    updateLiveSubtotal();
 }
 
 // Tambah ke keranjang dari halaman detail
 function tambahKeranjangDetail(produkId) {
-    const qty = parseInt(document.getElementById('qty').value);
+    const qty = parseInt(document.getElementById('qty').value) || 1;
     const btn = document.getElementById('btnTambah');
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Menambahkan...';
@@ -302,11 +346,21 @@ function tambahKeranjangDetail(produkId) {
     .then(r => r.json())
     .then(data => {
         if (data.sukses) {
-            // Update badge keranjang
-            document.querySelector('.badge-cart') && (document.querySelector('.badge-cart').textContent = data.jumlah_keranjang);
+            if (typeof updateBadgeKeranjang === 'function') updateBadgeKeranjang(data.jumlah_keranjang);
+            if (typeof updateMiniCartBar === 'function') updateMiniCartBar(data);
+            const qtyBadge = document.getElementById('detail-cart-qty');
+            if (qtyBadge) {
+                qtyBadge.style.display = 'inline-block';
+                qtyBadge.innerHTML = `<i class="fas fa-shopping-cart me-1"></i>Sudah di keranjang: ${data.produk_qty || qty} ${SATUAN_STR}`;
+            }
+            const totBadge = document.getElementById('detail-cart-total');
+            if (totBadge) {
+                totBadge.style.display = 'inline-block';
+                totBadge.innerHTML = `(Total keranjang: <strong>${data.jumlah_keranjang}</strong> barang · Rp ${Math.round(data.subtotal).toLocaleString('id-ID')})`;
+            }
             Swal.fire({
                 icon: 'success', title: 'Ditambahkan!',
-                text: 'Produk berhasil masuk keranjang.',
+                text: `${qty} ${SATUAN_STR} masuk keranjang. Total di keranjang: ${data.jumlah_keranjang} barang.`,
                 confirmButtonColor: '#f59e0b',
                 showCancelButton: true,
                 cancelButtonText: 'Lanjut Belanja',

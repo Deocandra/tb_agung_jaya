@@ -94,8 +94,16 @@ $isSuperadmin = (($_SESSION['admin_role'] ?? '') === 'superadmin');
            class="<?= $currentPage === 'laporan.php' ? 'active' : '' ?>">
             <i class="fas fa-chart-bar"></i> Laporan Penjualan
         </a>
+        <a href="<?= APP_URL ?>/admin/laporan-keuangan.php"
+           class="<?= $currentPage === 'laporan-keuangan.php' ? 'active' : '' ?>">
+            <i class="fas fa-file-invoice-dollar"></i> Laporan Keuangan
+        </a>
 
         <div class="nav-label mt-2">Sistem</div>
+        <a href="<?= APP_URL ?>/admin/pengaturan.php"
+           class="<?= $currentPage === 'pengaturan.php' ? 'active' : '' ?>">
+            <i class="fas fa-sliders-h"></i> Pengaturan SOP
+        </a>
         <a href="<?= APP_URL ?>" target="_blank">
             <i class="fas fa-external-link-alt"></i> Lihat Toko
         </a>

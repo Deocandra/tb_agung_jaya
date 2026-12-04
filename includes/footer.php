@@ -1,5 +1,47 @@
 <?php
+$halamanFooter = basename($_SERVER['PHP_SELF'] ?? '');
+$tampilMiniCart = !in_array($halamanFooter, ['keranjang.php', 'checkout.php'], true);
+$miniCartData   = $cartSummary ?? getKeranjangSummary();
+$miniMinOrder   = $minOrderKirim ?? getMinOrderPengiriman();
+$miniKurang     = max(0, $miniMinOrder - (float)$miniCartData['subtotal']);
 ?>
+<?php if ($tampilMiniCart): ?>
+<!-- ====== FLOATING MINI-CART BAR (Keterangan Jumlah Pesanan Langsung) ====== -->
+<div id="mini-cart-bar"
+     style="position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:1040;
+            width:min(94vw,660px);background:#0f172a;color:#fff;border-radius:14px;
+            padding:12px 16px;box-shadow:0 10px 30px rgba(15,23,42,.35);
+            border:1px solid rgba(245,158,11,.45);
+            display:<?= $miniCartData['total_barang'] > 0 ? 'flex' : 'none' ?>;
+            align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+    <div style="min-width:0">
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span class="badge bg-warning text-dark fw-700" id="mc-count">
+                <?= $miniCartData['total_jenis'] ?> jenis · <?= $miniCartData['total_barang'] ?> barang
+            </span>
+            <span class="fw-700 text-warning" id="mc-subtotal">
+                <?= formatRupiah($miniCartData['subtotal']) ?>
+            </span>
+        </div>
+        <div style="font-size:11.5px;color:#cbd5e1;margin-top:2px" id="mc-sop-info">
+            <?php if ($miniKurang > 0): ?>
+                Antar tersedia · tambah <?= formatRupiah($miniKurang) ?> lagi agar gratis ongkir
+            <?php else: ?>
+                <span class="text-success fw-600">✓ Gratis ongkir untuk layanan antar</span>
+            <?php endif ?>
+        </div>
+    </div>
+    <div class="d-flex align-items-center gap-2 ms-auto">
+        <a href="<?= APP_URL ?>/keranjang.php" class="btn btn-sm btn-outline-light fw-600">
+            Keranjang
+        </a>
+        <a href="<?= APP_URL ?>/checkout.php" class="btn btn-sm btn-warning fw-700">
+            Checkout <i class="fas fa-arrow-right ms-1"></i>
+        </a>
+    </div>
+</div>
+<?php endif ?>
+
 <!-- ====== FLOATING WHATSAPP BUTTON ====== -->
 <a href="https://wa.me/<?= WA_NUMBER ?>?text=Halo%20TB%20Agung%20Jaya%2C%20saya%20ingin%20bertanya%20tentang%20produk."
    class="wa-float" target="_blank" title="Chat CS via WhatsApp">

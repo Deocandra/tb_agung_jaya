@@ -28,6 +28,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 session_regenerate_id(true);
                 $_SESSION['pengguna_id']   = $user['id'];
                 $_SESSION['pengguna_nama'] = $user['nama'];
+                sinkronkanKeranjangGuestKeDB($db, (int)$user['id']);
 
                 $redirect = $_SESSION['redirect_after_login'] ?? APP_URL;
                 unset($_SESSION['redirect_after_login']);
@@ -193,6 +194,10 @@ $sukses = (isset($_GET['reset']) && $_GET['reset'] === 'ok')
                 Daftar Sekarang
             </a>
         </p>
+        <div class="alert alert-light border py-2 px-3 small mb-2">
+            <i class="fas fa-bolt text-warning me-1"></i>
+            Ingin langsung belanja? <a href="<?= APP_URL ?>/katalog.php" class="fw-600 text-dark">Pesan tanpa login →</a>
+        </div>
         <a href="<?= APP_URL ?>"
            class="btn btn-link text-muted mt-1 d-inline-flex align-items-center gap-1"
            style="font-size:13px">

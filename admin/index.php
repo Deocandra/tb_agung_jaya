@@ -16,8 +16,9 @@ $pendapatanBulan = $db->query("SELECT COALESCE(SUM(total),0) FROM pesanan WHERE 
 
 // ---- Pesanan terbaru ----
 $pesananTerbaru = $db->query(
-    "SELECT p.*, pg.nama AS pembeli FROM pesanan p
-     JOIN pengguna pg ON pg.id = p.pengguna_id
+    "SELECT p.*, COALESCE(pg.nama, p.nama_penerima) AS pembeli
+     FROM pesanan p
+     LEFT JOIN pengguna pg ON pg.id = p.pengguna_id
      ORDER BY p.created_at DESC LIMIT 8"
 )->fetchAll();
 

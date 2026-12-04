@@ -23,22 +23,20 @@ function tambahKeranjang(produkId, btnEl) {
         })
         .then(r => r.json())
         .then(data => {
+            btnEl.innerHTML = orig;
+            btnEl.disabled = false;
             if (data.sukses) {
+                const qty = data.produk_qty || 1;
                 updateBadgeKeranjang(data.jumlah_keranjang);
-                showToast('Produk ditambahkan ke keranjang! 🛒', 'success');
-                btnEl.innerHTML = '<i class="fas fa-check me-1"></i>Ditambahkan';
-                setTimeout(() => {
-                    btnEl.innerHTML = orig;
-                    btnEl.disabled = false;
-                }, 2000);
+                updateMiniCartBar(data);
+                updateProdukCardQty(produkId, qty);
+                showToast(`Masuk keranjang! Total: ${data.jumlah_keranjang} barang (${data.total_jenis} produk) 🛒`, 'success');
             } else {
                 if (data.redirect) {
                     window.location.href = data.redirect;
                     return;
                 }
                 showToast(data.pesan || 'Gagal menambahkan produk.', 'error');
-                btnEl.innerHTML = orig;
-                btnEl.disabled = false;
             }
         })
         .catch(() => {
@@ -46,6 +44,149 @@ function tambahKeranjang(produkId, btnEl) {
             btnEl.innerHTML = orig;
             btnEl.disabled = false;
         });
+    }
+}
+
+// ============================================================
+// UBAH & EDIT LANGSUNG JUMLAH DI KARTU PRODUK (- | input | +)
+// ============================================================
+function ubahQtyKartu(produkId, delta) {
+    const inp = document.getElementById('card-qty-' + produkId);
+    if (!inp) return;
+    const current = parseInt(inp.value, 10) || 0;
+    const max     = parseInt(inp.max, 10) || 999999;
+    const next    = current + delta;
+
+    if (next > max) {
+        showToast(`Stok tersedia hanya ${max} unit.`, 'warning');
+        return;
+    }
+    inp.value = Math.max(0, next);
+    setQtyKartu(produkId, inp.value, inp);
+}
+
+function setQtyKartu(produkId, rawVal, inputEl) {
+    const inp = inputEl || document.getElementById('card-qty-' + produkId);
+    if (!inp) return;
+
+    const prevQty = parseInt(inp.dataset.lastQty || '1', 10);
+    const max     = parseInt(inp.max, 10) || 999999;
+    let jumlah    = parseInt(String(rawVal).replace(/\D/g, ''), 10);
+
+    if (String(rawVal).trim() === '' || isNaN(jumlah)) {
+        jumlah = 0;
+    }
+
+    if (jumlah > max) {
+        showToast(`Stok tersedia hanya ${max} unit.`, 'warning');
+        jumlah = max;
+        inp.value = max;
+    }
+
+    if (jumlah === prevQty) {
+        if (jumlah > 0) inp.value = jumlah;
+        return;
+    }
+
+    inp.disabled = true;
+    fetch(BASE_URL + '/api/keranjang.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ aksi: 'update', produk_id: produkId, jumlah: jumlah })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.sukses) {
+            const qtyBaru = data.produk_qty || 0;
+            updateBadgeKeranjang(data.jumlah_keranjang);
+            updateMiniCartBar(data);
+            updateProdukCardQty(produkId, qtyBaru);
+            if (qtyBaru === 0) {
+                showToast('Produk dihapus dari keranjang.', 'info');
+            }
+        } else {
+            showToast(data.pesan || 'Gagal memperbarui jumlah.', 'error');
+            inp.value = prevQty;
+        }
+    })
+    .catch(() => {
+        showToast('Koneksi gagal. Coba lagi.', 'error');
+        inp.value = prevQty;
+    })
+    .finally(() => {
+        inp.disabled = false;
+    });
+}
+
+// ============================================================
+// UPDATE KETERANGAN MINI-CART BAR & BADGE PER PRODUK
+// ============================================================
+function updateMiniCartBar(data) {
+    if (!data) return;
+    window.CART_STATE = Object.assign(window.CART_STATE || {}, {
+        jumlah_keranjang: data.jumlah_keranjang || 0,
+        total_jenis: data.total_jenis || 0,
+        subtotal: data.subtotal || 0,
+        min_order_kirim: data.min_order_kirim || (window.CART_STATE && window.CART_STATE.min_order_kirim) || 300000,
+        qty_map: data.qty_map || {},
+    });
+
+    const bar = document.getElementById('mini-cart-bar');
+    if (!bar) return;
+
+    const totalBarang = Number(data.jumlah_keranjang || 0);
+    const totalJenis  = Number(data.total_jenis || 0);
+    const subtotal    = Number(data.subtotal || 0);
+    const minOrder    = Number(window.CART_STATE.min_order_kirim || 300000);
+
+    if (totalBarang <= 0) {
+        bar.style.display = 'none';
+        return;
+    }
+
+    bar.style.display = 'flex';
+    const countEl = document.getElementById('mc-count');
+    const subEl   = document.getElementById('mc-subtotal');
+    const sopEl   = document.getElementById('mc-sop-info');
+    if (countEl) countEl.textContent = `${totalJenis} jenis · ${totalBarang} barang`;
+    if (subEl)   subEl.textContent   = 'Rp ' + Math.round(subtotal).toLocaleString('id-ID');
+    if (sopEl) {
+        const kurang = Math.max(0, minOrder - subtotal);
+        sopEl.innerHTML = kurang > 0
+            ? `Antar tersedia · tambah Rp ${Math.round(kurang).toLocaleString('id-ID')} lagi agar gratis ongkir`
+            : '<span class="text-success fw-600">✓ Gratis ongkir untuk layanan antar</span>';
+    }
+}
+
+function updateProdukCardQty(produkId, qty) {
+    const qtyNum  = Math.max(0, parseInt(qty, 10) || 0);
+    const el      = document.getElementById('cart-qty-badge-' + produkId);
+    const btnAdd  = document.getElementById('btn-add-' + produkId);
+    const stepper = document.getElementById('card-stepper-' + produkId);
+    const inp     = document.getElementById('card-qty-' + produkId);
+
+    if (el) {
+        if (qtyNum > 0) {
+            el.style.display = 'inline-block';
+            el.innerHTML = `<i class="fas fa-shopping-bag me-1"></i>Dipesan: ${qtyNum}`;
+        } else {
+            el.style.display = 'none';
+        }
+    }
+
+    if (btnAdd && stepper) {
+        if (qtyNum > 0) {
+            btnAdd.style.display  = 'none';
+            stepper.style.display = 'flex';
+        } else {
+            btnAdd.style.display  = 'block';
+            stepper.style.display = 'none';
+        }
+    }
+
+    if (inp) {
+        inp.value = qtyNum > 0 ? qtyNum : 1;
+        inp.dataset.lastQty = String(qtyNum);
     }
 }
 

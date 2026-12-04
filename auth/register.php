@@ -56,10 +56,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $ins->execute([$inputs['nama'], $inputs['email'], $inputs['telepon'], $hash]);
 
                 // Auto-login setelah daftar
-                $id_baru = $db->lastInsertId();
+                $id_baru = (int)$db->lastInsertId();
                 session_regenerate_id(true);
                 $_SESSION['pengguna_id']   = $id_baru;
                 $_SESSION['pengguna_nama'] = $inputs['nama'];
+                sinkronkanKeranjangGuestKeDB($db, $id_baru);
 
                 redirectDenganPesan(APP_URL, 'sukses', 'Selamat datang, ' . $inputs['nama'] . '! Akun Anda berhasil dibuat.');
             }
