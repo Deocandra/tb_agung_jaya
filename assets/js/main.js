@@ -137,7 +137,8 @@ function updateMiniCartBar(data) {
     const totalBarang = Number(data.jumlah_keranjang || 0);
     const totalJenis  = Number(data.total_jenis || 0);
     const subtotal    = Number(data.subtotal || 0);
-    const minOrder    = Number(window.CART_STATE.min_order_kirim || 300000);
+    const tier1       = Number(window.CART_STATE.min_order_kirim || 300000);
+    const tier2       = Number(window.CART_STATE.tier2_ongkir || 700000);
 
     if (totalBarang <= 0) {
         bar.style.display = 'none';
@@ -151,10 +152,15 @@ function updateMiniCartBar(data) {
     if (countEl) countEl.textContent = `${totalJenis} jenis · ${totalBarang} barang`;
     if (subEl)   subEl.textContent   = 'Rp ' + Math.round(subtotal).toLocaleString('id-ID');
     if (sopEl) {
-        const kurang = Math.max(0, minOrder - subtotal);
-        sopEl.innerHTML = kurang > 0
-            ? `Antar tersedia · tambah Rp ${Math.round(kurang).toLocaleString('id-ID')} lagi agar gratis ongkir`
-            : '<span class="text-success fw-600">✓ Gratis ongkir untuk layanan antar</span>';
+        if (subtotal > tier2) {
+            sopEl.innerHTML = '<span class="text-success fw-600">✓ Gratis ongkir s.d. 40 km</span>';
+        } else if (subtotal >= tier1) {
+            const kurangT2 = Math.max(0, (tier2 + 1) - subtotal);
+            sopEl.innerHTML = `<span class="text-success fw-600">✓ Gratis ongkir s.d. 20 km</span> · tambah Rp ${Math.round(kurangT2).toLocaleString('id-ID')} lagi untuk gratis s.d. 40 km`;
+        } else {
+            const kurangT1 = Math.max(0, tier1 - subtotal);
+            sopEl.innerHTML = `Tarif normal · tambah Rp ${Math.round(kurangT1).toLocaleString('id-ID')} lagi untuk gratis ongkir s.d. 20 km`;
+        }
     }
 }
 

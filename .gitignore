@@ -9,6 +9,7 @@
 .env.backup
 *.bak
 config/db.php.bak
+config/smtp.php
 
 # 2. File Sistem Operasi
 Thumbs.db

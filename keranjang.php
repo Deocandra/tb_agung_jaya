@@ -13,9 +13,11 @@ $totalBarang    = $summary['total_barang'];
 $totalBerat     = $summary['total_berat'];
 
 $minOrderKirim  = getMinOrderPengiriman();
+$tier2Ongkir    = getTier2Ongkir();
 
-$persenMinOrder = $minOrderKirim > 0 ? min(100, round(($subtotal / $minOrderKirim) * 100)) : 100;
-$kurangMinOrder = max(0, $minOrderKirim - $subtotal);
+$persenMinOrder = $tier2Ongkir > 0 ? min(100, round(($subtotal / $tier2Ongkir) * 100)) : 100;
+$kurangTier1    = max(0, $minOrderKirim - $subtotal);
+$kurangTier2    = max(0, ($tier2Ongkir + 1) - $subtotal);
 
 require_once __DIR__ . '/includes/header.php';
 ?>
@@ -33,9 +35,10 @@ require_once __DIR__ . '/includes/header.php';
             <h2 class="section-title mb-1">Keranjang Belanja</h2>
             <?php if (!cekLogin()): ?>
                 <div class="text-muted small">
-                    <i class="fas fa-user-check text-success me-1"></i>
-                    Belanja cepat sebagai <strong>Tamu (Tanpa Login)</strong>.
-                    <a href="auth/login.php" class="text-warning fw-600 ms-1">Masuk akun</a> (opsional) untuk simpan riwayat otomatis.
+                    <i class="fas fa-info-circle text-warning me-1"></i>
+                    <a href="auth/login.php?next=checkout.php" class="text-warning fw-600">Masuk akun</a> atau
+                    <a href="auth/register.php?next=checkout.php" class="text-warning fw-600">Daftar</a>
+                    untuk melanjutkan ke proses pembayaran.
                 </div>
             <?php endif ?>
         </div>
@@ -49,7 +52,7 @@ require_once __DIR__ . '/includes/header.php';
         <div class="text-center py-5">
             <i class="fas fa-shopping-cart" style="font-size:60px;color:#e2e8f0"></i>
             <h5 class="mt-3 text-muted">Keranjang Anda masih kosong</h5>
-            <p class="text-muted small">Anda dapat langsung memesan produk bahan bangunan tanpa perlu membuat akun.</p>
+            <p class="text-muted small">Jelajahi katalog material bangunan kami untuk mulai berbelanja.</p>
             <a href="katalog.php" class="btn btn-warning mt-2">
                 <i class="fas fa-store me-2"></i>Mulai Belanja
             </a>
@@ -59,27 +62,43 @@ require_once __DIR__ . '/includes/header.php';
         <div class="row g-4">
             <!-- ====== DAFTAR ITEM ====== -->
             <div class="col-lg-8">
-                <!-- Banner Ambang Gratis Ongkir -->
-                <div class="card border-0 shadow-sm mb-3" style="border-left:4px solid <?= $kurangMinOrder > 0 ? '#f59e0b' : '#22c55e' ?> !important">
+                <!-- Banner Aturan Ongkos Kirim -->
+                <div class="card border-0 shadow-sm mb-3" style="border-left:4px solid <?= $subtotal >= $minOrderKirim ? '#22c55e' : '#f59e0b' ?> !important">
                     <div class="card-body py-3">
                         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-1">
-                            <span class="fw-700 small">
-                                <i class="fas fa-truck me-1 text-warning"></i>
-                                Gratis Ongkir Mulai: <?= formatRupiah($minOrderKirim) ?>
+                            <span class="fw-700 small d-inline-flex align-items-center gap-1">
+                                <i class="fas fa-truck text-warning"></i>
+                                Aturan Gratis Ongkir
+                                <button type="button"
+                                        class="btn btn-link p-0 border-0 text-warning"
+                                        data-bs-toggle="modal"
+                                        data-bs-target="#modalInfoOngkir"
+                                        title="Lihat rincian aturan ongkir"
+                                        aria-label="Informasi aturan ongkos kirim">
+                                    <i class="fas fa-info-circle"></i>
+                                </button>
                             </span>
-                            <span id="badge-min-order" class="badge <?= $kurangMinOrder > 0 ? 'bg-warning text-dark' : 'bg-success' ?>">
-                                <?= $kurangMinOrder > 0 ? 'Kurang ' . formatRupiah($kurangMinOrder) . ' untuk gratis ongkir' : 'Gratis Ongkir ✓' ?>
+                            <span id="badge-min-order" class="badge <?= $subtotal > $tier2Ongkir ? 'bg-success' : ($subtotal >= $minOrderKirim ? 'bg-info text-dark' : 'bg-warning text-dark') ?>">
+                                <?php if ($subtotal > $tier2Ongkir): ?>
+                                    Gratis Ongkir s.d. 40 km ✓
+                                <?php elseif ($subtotal >= $minOrderKirim): ?>
+                                    Gratis Ongkir s.d. 20 km ✓
+                                <?php else: ?>
+                                    Kurang <?= formatRupiah($kurangTier1) ?> untuk gratis ongkir s.d. 20 km
+                                <?php endif ?>
                             </span>
                         </div>
                         <div class="progress mb-2" style="height:8px">
-                            <div id="bar-min-order" class="progress-bar <?= $kurangMinOrder > 0 ? 'bg-warning' : 'bg-success' ?>"
+                            <div id="bar-min-order" class="progress-bar <?= $subtotal >= $minOrderKirim ? 'bg-success' : 'bg-warning' ?>"
                                  style="width: <?= $persenMinOrder ?>%"></div>
                         </div>
                         <div class="text-muted" style="font-size:12px" id="ket-min-order">
-                            <?php if ($kurangMinOrder > 0): ?>
-                                Layanan antar tersedia dengan ongkir berdasarkan jarak. Tambah belanja <strong class="text-dark"><?= formatRupiah($kurangMinOrder) ?></strong> lagi agar ongkir gratis, atau pilih <strong>Ambil di Toko</strong>.
+                            <?php if ($subtotal > $tier2Ongkir): ?>
+                                Belanja di atas <?= formatRupiah($tier2Ongkir) ?>: <strong>gratis ongkir s.d. 40 km</strong> (di atas 40 km diskon ongkir 50% untuk kelebihannya).
+                            <?php elseif ($subtotal >= $minOrderKirim): ?>
+                                Anda mendapat <strong>gratis ongkir s.d. 20 km</strong>! Tambah belanja <strong class="text-dark"><?= formatRupiah($kurangTier2) ?></strong> lagi untuk gratis ongkir s.d. 40 km.
                             <?php else: ?>
-                                Subtotal memenuhi ambang gratis ongkir untuk layanan antar. Anda juga dapat memilih <strong>Ambil di Toko</strong>.
+                                Belanja di bawah Rp 300.000 dikenakan tarif normal sesuai jarak. Tambah belanja <strong class="text-dark"><?= formatRupiah($kurangTier1) ?></strong> untuk gratis ongkir s.d. 20 km.
                             <?php endif ?>
                         </div>
                     </div>
@@ -100,7 +119,8 @@ require_once __DIR__ . '/includes/header.php';
                         <div class="d-flex gap-3 align-items-start">
                             <!-- Gambar -->
                             <a href="produk.php?slug=<?= $item['slug'] ?>">
-                                <img src="<?= $item['gambar_utama'] ? UPLOAD_URL . $item['gambar_utama'] : 'https://via.placeholder.com/80?text=img' ?>"
+                                <img src="<?= urlGambar($item['gambar_utama']) ?>"
+                                     alt="<?= bersihkan($item['nama']) ?>"
                                      class="rounded" style="width:80px;height:80px;object-fit:cover">
                             </a>
 
@@ -184,9 +204,24 @@ require_once __DIR__ . '/includes/header.php';
                         <div class="text-muted">Waktu akan diinformasikan admin setelah pesanan dikonfirmasi.</div>
                     </div>
 
-                    <a href="<?= APP_URL ?>/checkout.php" class="btn btn-warning w-100 py-2 fw-700">
-                        <i class="fas fa-credit-card me-2"></i>Lanjut Checkout (<?= cekLogin() ? 'Akun' : 'Tanpa Login' ?>)
-                    </a>
+                    <?php if (cekLogin()): ?>
+                        <a href="<?= APP_URL ?>/checkout.php" class="btn btn-warning w-100 py-2 fw-700">
+                            <i class="fas fa-credit-card me-2"></i>Lanjut ke Pembayaran
+                        </a>
+                    <?php else: ?>
+                        <div class="alert alert-warning border-0 small py-2 mb-2">
+                            <i class="fas fa-lock me-1"></i>
+                            Silakan <strong>Login</strong> atau <strong>Daftar</strong> terlebih dahulu untuk melanjutkan pembayaran. Isi keranjang Anda tetap tersimpan.
+                        </div>
+                        <div class="d-grid gap-2">
+                            <a href="<?= APP_URL ?>/auth/login.php?next=checkout.php" class="btn btn-warning fw-700">
+                                <i class="fas fa-sign-in-alt me-2"></i>Login untuk Bayar
+                            </a>
+                            <a href="<?= APP_URL ?>/auth/register.php?next=checkout.php" class="btn btn-outline-dark fw-600">
+                                <i class="fas fa-user-plus me-2"></i>Daftar Akun Baru
+                            </a>
+                        </div>
+                    <?php endif ?>
                     <a href="katalog.php" class="btn btn-outline-secondary w-100 mt-2">
                         <i class="fas fa-arrow-left me-2"></i>Lanjut Belanja
                     </a>
@@ -204,6 +239,7 @@ require_once __DIR__ . '/includes/header.php';
 
 <script>
 const MIN_ORDER_KIRIM = <?= (float)$minOrderKirim ?>;
+const TIER2_ONGKIR    = <?= (float)$tier2Ongkir ?>;
 
 function fmt(n) {
     return 'Rp ' + Math.round(n).toLocaleString('id-ID');
@@ -224,24 +260,29 @@ function sinkronSummaryUI(d) {
         updateBadgeKeranjang(d.jumlah_keranjang);
     }
 
-    // Update progress toward the free-shipping threshold
-    const kurang = Math.max(0, MIN_ORDER_KIRIM - d.subtotal);
-    const persen = MIN_ORDER_KIRIM > 0 ? Math.min(100, Math.round((d.subtotal / MIN_ORDER_KIRIM) * 100)) : 100;
-    const badge  = document.getElementById('badge-min-order');
-    const bar    = document.getElementById('bar-min-order');
-    const ket    = document.getElementById('ket-min-order');
+    const kurangT1 = Math.max(0, MIN_ORDER_KIRIM - d.subtotal);
+    const kurangT2 = Math.max(0, (TIER2_ONGKIR + 1) - d.subtotal);
+    const persen   = TIER2_ONGKIR > 0 ? Math.min(100, Math.round((d.subtotal / TIER2_ONGKIR) * 100)) : 100;
+    const badge    = document.getElementById('badge-min-order');
+    const bar      = document.getElementById('bar-min-order');
+    const ket      = document.getElementById('ket-min-order');
     if (badge && bar && ket) {
         bar.style.width = persen + '%';
-        if (kurang > 0) {
-            badge.className = 'badge bg-warning text-dark';
-            badge.textContent = 'Kurang ' + fmt(kurang) + ' untuk gratis ongkir';
-            bar.className = 'progress-bar bg-warning';
-            ket.innerHTML = 'Layanan antar tersedia dengan ongkir berdasarkan jarak. Tambah belanja <strong class="text-dark">' + fmt(kurang) + '</strong> lagi agar ongkir gratis, atau pilih <strong>Ambil di Toko</strong>.';
-        } else {
+        if (d.subtotal > TIER2_ONGKIR) {
             badge.className = 'badge bg-success';
-            badge.textContent = 'Gratis Ongkir ✓';
+            badge.textContent = 'Gratis Ongkir s.d. 40 km ✓';
             bar.className = 'progress-bar bg-success';
-            ket.innerHTML = 'Subtotal memenuhi ambang gratis ongkir untuk layanan antar. Anda juga dapat memilih <strong>Ambil di Toko</strong>.';
+            ket.innerHTML = 'Belanja di atas ' + fmt(TIER2_ONGKIR) + ': <strong>gratis ongkir s.d. 40 km</strong> (di atas 40 km diskon ongkir 50% untuk kelebihannya).';
+        } else if (d.subtotal >= MIN_ORDER_KIRIM) {
+            badge.className = 'badge bg-info text-dark';
+            badge.textContent = 'Gratis Ongkir s.d. 20 km ✓';
+            bar.className = 'progress-bar bg-success';
+            ket.innerHTML = 'Anda mendapat <strong>gratis ongkir s.d. 20 km</strong>! Tambah belanja <strong class="text-dark">' + fmt(kurangT2) + '</strong> lagi untuk gratis ongkir s.d. 40 km.';
+        } else {
+            badge.className = 'badge bg-warning text-dark';
+            badge.textContent = 'Kurang ' + fmt(kurangT1) + ' untuk gratis ongkir s.d. 20 km';
+            bar.className = 'progress-bar bg-warning';
+            ket.innerHTML = 'Belanja di bawah Rp 300.000 dikenakan tarif normal sesuai jarak. Tambah belanja <strong class="text-dark">' + fmt(kurangT1) + '</strong> untuk gratis ongkir s.d. 20 km.';
         }
     }
 }

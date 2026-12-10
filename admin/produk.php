@@ -140,7 +140,7 @@ $kategoriList = getKategori();
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="<?= APP_URL ?>/assets/css/style.css">
+    <link rel="stylesheet" href="<?= APP_URL ?>/assets/css/style.css?v=<?= @filemtime(__DIR__ . '/../assets/css/style.css') ?>">
 </head>
 <body>
 <?php include __DIR__ . '/includes/sidebar.php'; ?>
@@ -249,7 +249,7 @@ $kategoriList = getKategori();
                     <label class="form-label fw-600">Gambar Utama</label>
                     <input type="file" name="gambar_utama" class="form-control" accept="image/*">
                     <?php if (!empty($produkEdit['gambar_utama'])): ?>
-                        <img src="<?= UPLOAD_URL . $produkEdit['gambar_utama'] ?>" class="mt-2 rounded" style="height:80px;object-fit:cover">
+                        <img src="<?= urlGambar($produkEdit['gambar_utama']) ?>" class="mt-2 rounded" style="height:80px;object-fit:cover">
                     <?php endif ?>
                 </div>
                 <div class="col-md-6 d-flex align-items-end">
@@ -309,7 +309,8 @@ $kategoriList = getKategori();
                     <?php foreach ($produkList as $p): ?>
                         <tr>
                             <td>
-                                <img src="<?= $p['gambar_utama'] ? UPLOAD_URL . $p['gambar_utama'] : 'https://via.placeholder.com/50' ?>"
+                                <img src="<?= urlGambar($p['gambar_utama']) ?>"
+                                     alt="<?= bersihkan($p['nama']) ?>"
                                      style="width:48px;height:48px;object-fit:cover;border-radius:6px">
                             </td>
                             <td>

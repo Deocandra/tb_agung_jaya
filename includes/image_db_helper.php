@@ -126,14 +126,33 @@ function uploadImageToDatabase(PDO $pdo, array $fileInput, string $subFolder = '
         return false;
     }
 
-    // Kompres gambar
-    $compressed = compressImageToBinary($fileInput['tmp_name'], $maxWidth, $quality);
-    if ($compressed === false) {
-        return false;
+    // Kompres gambar jika ekstensi GD aktif; jika GD tidak aktif, simpan file asli apa adanya
+    $extMap = [
+        'image/jpeg' => 'jpg',
+        'image/png'  => 'png',
+        'image/webp' => 'webp',
+        'image/gif'  => 'gif',
+    ];
+    if (extension_loaded('gd')) {
+        $compressed = compressImageToBinary($fileInput['tmp_name'], $maxWidth, $quality);
+        if ($compressed === false) {
+            return false;
+        }
+        $namaFile = uniqid('img_', true) . '.jpg';
+    } else {
+        $rawBinary = @file_get_contents($fileInput['tmp_name']);
+        if ($rawBinary === false || $rawBinary === '') {
+            return false;
+        }
+        $compressed = [
+            'data' => $rawBinary,
+            'mime' => $imgInfo['mime'],
+            'size' => strlen($rawBinary),
+        ];
+        $ext      = $extMap[$imgInfo['mime']] ?? 'jpg';
+        $namaFile = uniqid('img_', true) . '.' . $ext;
     }
 
-    // Buat nama file unik dengan ekstensi .jpg (selalu JPEG setelah kompresi)
-    $namaFile     = uniqid('img_', true) . '.jpg';
     $relativePath = $subFolder . '/' . $namaFile;
 
     // Simpan ke database (INSERT atau UPDATE jika path sudah ada)
@@ -154,6 +173,18 @@ function uploadImageToDatabase(PDO $pdo, array $fileInput, string $subFolder = '
     } catch (PDOException $e) {
         error_log('[image_db_helper] Gagal menyimpan ke DB: ' . $e->getMessage());
         return false;
+    }
+
+    // Simpan juga salinan fisik di folder uploads/ sebagai backup lokal (best-effort)
+    if (defined('UPLOAD_DIR')) {
+        $targetFile = rtrim(UPLOAD_DIR, '/\\') . '/' . $relativePath;
+        $targetDir  = dirname($targetFile);
+        if (!is_dir($targetDir)) {
+            @mkdir($targetDir, 0755, true);
+        }
+        if (is_dir($targetDir) && is_writable($targetDir)) {
+            @file_put_contents($targetFile, $compressed['data']);
+        }
     }
 
     return $relativePath;

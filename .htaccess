@@ -31,12 +31,23 @@ ErrorDocument 500 /tb_agung_jaya/error/500.html
     Order Allow,Deny
     Deny from all
 </FilesMatch>
+<FilesMatch "^composer\.(json|lock)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order Allow,Deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
 
-# Blokir akses ke folder database dan config langsung
+# Blokir akses ke folder database, config, vendor, dan file composer
 <IfModule mod_rewrite.c>
     RewriteEngine On
     RewriteRule ^database/.*$ - [F,L]
     RewriteRule ^config/.*$   - [F,L]
+    RewriteRule ^vendor/.*$   - [F,L]
+    RewriteRule ^composer\.(json|lock)$ - [F,L]
 
     # ============================================================
     # ROUTING GAMBAR: Alihkan uploads/ ke image.php (serve from DB)

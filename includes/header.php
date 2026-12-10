@@ -23,7 +23,7 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="TB Agung Jaya — Toko Bahan Bangunan Terlengkap dan Terpercaya">
+    <meta name="description" content="TB. Agung Jaya — Toko Bahan Bangunan Terlengkap dan Terpercaya di Ngrambe, Ngawi">
     <title><?= bersihkan($pageTitle) ?></title>
 
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
@@ -271,13 +271,13 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
 <!-- ====== TOPBAR INFO ====== -->
 <div class="topbar d-none d-md-block">
     <div class="container d-flex justify-content-between align-items-center">
-        <div class="d-flex align-items-center gap-3">
-            <span><i class="fas fa-clock me-1"></i> Senin–Sabtu: 07.00–17.00 WIB</span>
-            <span><i class="fas fa-map-marker-alt me-1"></i> <?= TOKO_ALAMAT ?></span>
+        <div class="d-flex align-items-center gap-3 flex-wrap">
+            <span><i class="fas fa-clock me-1 text-warning"></i> <?= bersihkan(TOKO_JAM_BUKA) ?></span>
+            <span><i class="fas fa-map-marker-alt me-1 text-warning"></i> <?= bersihkan(TOKO_ALAMAT) ?> (Plus Code: <?= bersihkan(TOKO_PLUS_CODE) ?>)</span>
         </div>
         <div class="d-flex align-items-center gap-3">
             <a href="https://wa.me/<?= WA_NUMBER ?>" target="_blank">
-                <i class="fab fa-whatsapp me-1"></i> CS WhatsApp
+                <i class="fab fa-whatsapp me-1"></i> <?= bersihkan(APP_PHONE) ?>
             </a>
             <a href="<?= APP_URL ?>/pesanan.php">
                 <i class="fas fa-search-location me-1"></i> Lacak Pesanan
@@ -306,7 +306,7 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
             <a class="navbar-brand" href="<?= APP_URL ?>">
                 <div class="logo-icon"><i class="fas fa-hard-hat"></i></div>
                 <div>
-                    <span class="logo-name">TB</span><span class="logo-sub"> AGUNG JAYA</span>
+                    <span class="logo-name">TB.</span><span class="logo-sub"> AGUNG JAYA</span>
                 </div>
             </a>
 
@@ -439,10 +439,19 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
                 <!-- Separator visual -->
                 <li style="flex:1"></li>
 
-                <!-- Info SOP Pengiriman -->
+                <!-- Info SOP Pengiriman + Pop-up Aturan Ongkir -->
                 <li>
-                    <span style="font-size:12px;color:#64748b;padding:0 8px">
-                        <i class="fas fa-info-circle me-1 text-warning"></i>Gratis ongkir antar mulai <?= formatRupiah($minOrderKirim) ?> · Di bawahnya ongkir sesuai jarak
+                    <span style="font-size:12px;color:#64748b;padding:0 8px" class="d-inline-flex align-items-center gap-1">
+                        <button type="button"
+                                class="btn btn-link p-0 border-0 text-warning d-inline-flex align-items-center"
+                                data-bs-toggle="modal"
+                                data-bs-target="#modalInfoOngkir"
+                                title="Klik untuk melihat rincian aturan ongkir"
+                                aria-label="Informasi aturan ongkos kirim"
+                                style="font-size:15px;line-height:1;">
+                            <i class="fas fa-info-circle"></i>
+                        </button>
+                        <span>Gratis ongkir s.d. 20 km (belanja Rp 300 rb–700 rb) &amp; s.d. 40 km (&gt; Rp 700 rb)</span>
                     </span>
                 </li>
             </ul>
@@ -476,6 +485,12 @@ $halamanSaat = basename($_SERVER['PHP_SELF']);
             </a>
             <a href="<?= APP_URL ?>/pesanan.php">
                 <i class="fas fa-search-location text-warning"></i> Lacak Pesanan
+            </a>
+            <a href="<?= APP_URL ?>/retur.php">
+                <i class="fas fa-undo-alt text-warning"></i> Pengembalian Barang
+            </a>
+            <a href="#" data-bs-toggle="modal" data-bs-target="#modalInfoOngkir">
+                <i class="fas fa-info-circle text-warning"></i> Aturan Ongkos Kirim
             </a>
 
             <div class="divider"></div>
@@ -523,6 +538,7 @@ window.CART_STATE = <?= json_encode([
     'total_jenis'      => $cartSummary['total_jenis'],
     'subtotal'         => $cartSummary['subtotal'],
     'min_order_kirim'  => $minOrderKirim,
+    'tier2_ongkir'     => getTier2Ongkir(),
     'qty_map'          => $cartSummary['qty_map'],
 ]) ?>;
 </script>

@@ -125,7 +125,7 @@ $stmtStats = $db->prepare(
 $stmtStats->execute([$pengguna['id']]);
 $stats = $stmtStats->fetch();
 
-$fotoProfilUrl = (!empty($pengguna['foto'])) ? (UPLOAD_URL . $pengguna['foto']) : null;
+$fotoProfilUrl = (!empty($pengguna['foto'])) ? urlGambar($pengguna['foto']) : null;
 ?>
 
 <style>

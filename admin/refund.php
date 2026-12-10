@@ -54,10 +54,10 @@ $prms = [];
 if ($filter) { $cond .= ' AND r.refund_status = ?'; $prms[] = $filter; }
 
 $refundList = $db->prepare(
-    "SELECT r.*, p.kode_pesanan, p.total AS total_pesanan, pg.nama AS pembeli, pg.email, pg.telepon
+    "SELECT r.*, p.kode_pesanan, p.total AS total_pesanan, COALESCE(pg.nama, p.nama_penerima) AS pembeli, COALESCE(pg.email, '-') AS email, COALESCE(pg.telepon, p.telepon_penerima) AS telepon
      FROM refund r
-     JOIN pesanan p  ON p.id  = r.pesanan_id
-     JOIN pengguna pg ON pg.id = r.pengguna_id
+     JOIN pesanan p ON p.id = r.pesanan_id
+     LEFT JOIN pengguna pg ON pg.id = r.pengguna_id
      $cond
      ORDER BY r.created_at DESC LIMIT 100"
 );
@@ -83,7 +83,7 @@ $stats = $db->query("
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="<?= APP_URL ?>/assets/css/style.css">
+    <link rel="stylesheet" href="<?= APP_URL ?>/assets/css/style.css?v=<?= @filemtime(__DIR__ . '/../assets/css/style.css') ?>">
     <style>
         .stat-mini { background:#fff; border-radius:12px; padding:18px 20px; box-shadow:0 2px 10px rgba(0,0,0,.06); }
         .stat-mini .label { font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.8px; color:#94a3b8; }

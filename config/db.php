@@ -40,15 +40,16 @@ define('DB_CHARSET', env('DB_CHARSET', 'utf8mb4'));
     $subPath = '/' . ltrim($subPath, '/');
     define('APP_URL', rtrim($protocol . '://' . $host . $subPath, '/'));
 })();
-define('APP_NAME',    'TB Agung Jaya');
+define('APP_NAME',    'TB. Agung Jaya');
 define('APP_VERSION', '1.0.0');
 
 // ---- Koordinat & Alamat Toko ----
 // Peta menggunakan Leaflet.js + OpenStreetMap (GRATIS, TANPA API KEY)
-// Cara cari koordinat toko: buka openstreetmap.org → klik kanan → salin lat & lng
-define('TOKO_LAT',  -7.1663);    // Latitude toko Anda
-define('TOKO_LNG',  112.7607);   // Longitude toko Anda
-define('TOKO_ALAMAT', 'Jl. Raya Bangkalan No. 1, Bangkalan, Madura 69111');
+define('TOKO_LAT',        -7.472688);
+define('TOKO_LNG',        111.209609);
+define('TOKO_PLUS_CODE',  'G6G5+WRH');
+define('TOKO_ALAMAT',     'Ngedaro, Desa Cepoko, Kecamatan Ngrambe, Kabupaten Ngawi, Jawa Timur 63263 (di pinggir jalan raya)');
+define('TOKO_JAM_BUKA',   'Setiap hari 06.45 – 16.30 WIB, khusus Jumat tutup pukul 11.30 WIB');
 
 // ---- Pengaturan Midtrans Payment Gateway ----
 $midtransIsProd = filter_var(env('MIDTRANS_IS_PROD', false), FILTER_VALIDATE_BOOLEAN);
@@ -71,20 +72,32 @@ define('MIDTRANS_SNAP_URL', MIDTRANS_IS_PROD
 // ---- Info Transfer Manual ----
 define('TRANSFER_BANK',    env('TRANSFER_BANK', 'BCA'));
 define('TRANSFER_NO_REK',  env('TRANSFER_NO_REK', '1987081122'));
-define('TRANSFER_ATASNAMA',env('TRANSFER_ATASNAMA', 'TB Agung Jaya'));
+define('TRANSFER_ATASNAMA',env('TRANSFER_ATASNAMA', 'TB. Agung Jaya'));
 
 // ---- Harga Ongkir per KM ----
-define('ONGKIR_PER_KM',    3500);   // Rp 3.500/km
-define('ONGKIR_MINIMUM',   15000);  // Minimal ongkir
-define('ONGKIR_GRATIS_KM', 5);      // Gratis ongkir jika jarak <= 5 km
+define('ONGKIR_PER_KM',    3500);   // Rp 3.500/km (tarif normal per km)
+define('ONGKIR_MINIMUM',   15000);  // Biaya dasar minimum tarif normal
+define('ONGKIR_GRATIS_KM', 20);     // Batas jarak gratis ongkir Tier 1
 
 // ---- WhatsApp CS & Kontak ----
-define('WA_NUMBER', env('WA_NUMBER', '6281234567890'));  // Format internasional (tanpa +)
-define('APP_PHONE', env('APP_PHONE', '0812-3456-7890'));  // Format telepon toko / CS
+define('WA_NUMBER', env('WA_NUMBER', '6285325000600'));     // Format internasional (tanpa +)
+define('APP_PHONE', env('APP_PHONE', '+62 853-2500-0600')); // Format telepon toko / CS
+
+// ---- Pengaturan Email Otomatis (SMTP / PHP mail) ----
+define('MAIL_HOST',         (string)env('MAIL_HOST', ''));
+define('MAIL_PORT',         (int)env('MAIL_PORT', 587));
+define('MAIL_USERNAME',     (string)env('MAIL_USERNAME', ''));
+define('MAIL_PASSWORD',     (string)env('MAIL_PASSWORD', ''));
+define('MAIL_ENCRYPTION',   strtolower((string)env('MAIL_ENCRYPTION', 'tls'))); // tls | ssl | none
+define('MAIL_FROM_ADDRESS', (string)env('MAIL_FROM_ADDRESS', 'noreply@tbagungjaya.com'));
+define('MAIL_FROM_NAME',    (string)env('MAIL_FROM_NAME', APP_NAME));
+define('MAIL_USE_PHP_MAIL', filter_var(env('MAIL_USE_PHP_MAIL', false), FILTER_VALIDATE_BOOLEAN));
 
 // ---- Upload ----
 define('UPLOAD_DIR', __DIR__ . '/../uploads/');
-define('UPLOAD_URL', APP_URL . '/uploads/');
+// Arahkan langsung lewat image.php agar gambar dari DB (media_files) dan disk
+// selalu tampil meskipun Apache mod_rewrite tidak aktif.
+define('UPLOAD_URL', APP_URL . '/image.php?file=');
 
 function getDB(): PDO {
     static $pdo = null;  // Singleton: satu koneksi per request

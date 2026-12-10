@@ -3,6 +3,7 @@
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/image_db_helper.php';
 require_once __DIR__ . '/validation.php';
+require_once __DIR__ . '/mailer.php';
 
 // ---- Autentikasi --------------------------------------------------------
 
@@ -187,11 +188,19 @@ function getPengaturan(string $kunci, mixed $default = null): mixed {
 }
 
 /**
- * Ambang subtotal untuk mendapatkan gratis ongkir layanan antar.
+ * Ambang subtotal Tier 1 (gratis ongkir s.d. 20 km).
  */
 function getMinOrderPengiriman(): float {
     $val = (float)getPengaturan('gratis_ongkir_minimum', 300000);
-    return $val > 0 ? $val : 300000;
+    return $val > 0 ? $val : 300000.0;
+}
+
+/**
+ * Ambang subtotal Tier 2 (gratis ongkir s.d. 40 km).
+ */
+function getTier2Ongkir(): float {
+    $val = (float)getPengaturan('gratis_ongkir_tier2', 700000);
+    return $val > 0 ? $val : 700000.0;
 }
 
 /**
@@ -199,10 +208,13 @@ function getMinOrderPengiriman(): float {
  */
 function getOngkirConfig(): array {
     return [
-        'per_km'    => (float)getPengaturan('ongkir_per_km', ONGKIR_PER_KM),
-        'minimum'   => (float)getPengaturan('ongkir_minimum', ONGKIR_MINIMUM),
-        'gratis_km' => (float)getPengaturan('ongkir_gratis_km', ONGKIR_GRATIS_KM),
-        'cutoff'    => (string)getPengaturan('jam_cutoff_kirim', '14:00'),
+        'per_km'      => (float)getPengaturan('ongkir_per_km', ONGKIR_PER_KM),
+        'minimum'     => (float)getPengaturan('ongkir_minimum', ONGKIR_MINIMUM),
+        'tier1'       => getMinOrderPengiriman(),
+        'tier2'       => getTier2Ongkir(),
+        'jarak_tier1' => 20.0,
+        'jarak_tier2' => 40.0,
+        'cutoff'      => (string)getPengaturan('jam_cutoff_kirim', '14:00'),
     ];
 }
 
@@ -242,7 +254,7 @@ function getGuestCart(): array {
 }
 
 /**
- * Ambil ringkasan keranjang lengkap (mendukung user login maupun tamu tanpa login)
+ * Ambil ringkasan keranjang lengkap (mendukung session lokal sebelum login dan DB setelah login)
  */
 function getKeranjangSummary(?PDO $db = null): array {
     $db = $db ?? getDB();
@@ -341,34 +353,73 @@ function sinkronkanKeranjangGuestKeDB(PDO $db, int $userId): void {
 }
 
 /**
- * Simpan akses pesanan tamu di session browser saat ini
+ * Simpan ID pesanan yang berhasil dilacak (via kode pesanan + nomor HP) di session
  */
-function simpanAksesPesananGuest(int $pesananId, string $token): void {
-    if (!isset($_SESSION['guest_orders']) || !is_array($_SESSION['guest_orders'])) {
-        $_SESSION['guest_orders'] = [];
+function simpanAksesLacakPesanan(int $pesananId): void {
+    if (!isset($_SESSION['tracked_orders']) || !is_array($_SESSION['tracked_orders'])) {
+        $_SESSION['tracked_orders'] = [];
     }
-    $_SESSION['guest_orders'][$pesananId] = $token;
+    $_SESSION['tracked_orders'][$pesananId] = true;
 }
 
 /**
- * Cek apakah user saat ini berhak mengakses detail/pembayaran pesanan tertentu
+ * Cek apakah user saat ini berhak melihat detail pesanan tertentu
  */
-function bolehAksesPesanan(array $pesanan, ?string $tokenInput = null): bool {
+function bolehAksesPesanan(array $pesanan, bool $izinkanLacak = true): bool {
     if (cekLogin() && !empty($pesanan['pengguna_id']) && (int)$pesanan['pengguna_id'] === (int)$_SESSION['pengguna_id']) {
         return true;
     }
-    $pid = (int)$pesanan['id'];
-    $tokenDb = (string)($pesanan['guest_token'] ?? '');
-    if ($tokenInput !== null && $tokenInput !== '' && $tokenDb !== '' && hash_equals($tokenDb, $tokenInput)) {
-        simpanAksesPesananGuest($pid, $tokenDb);
-        return true;
-    }
-    if (!empty($_SESSION['guest_orders'][$pid])) {
-        if ($tokenDb === '' || hash_equals($tokenDb, (string)$_SESSION['guest_orders'][$pid])) {
+    if ($izinkanLacak) {
+        $pid = (int)($pesanan['id'] ?? 0);
+        if ($pid > 0 && !empty($_SESSION['tracked_orders'][$pid])) {
             return true;
         }
     }
     return false;
+}
+
+/**
+ * Validasi URL redirect agar hanya mengarah ke path lokal aplikasi (anti open-redirect)
+ */
+function sanitizeRedirectUrl(?string $url, string $default = ''): string {
+    $fallback = $default !== '' ? $default : APP_URL;
+    $url = trim((string)$url);
+    if ($url === '') return $fallback;
+
+    // Jika URL relatif path lokal (mis. /tb_agung_jaya/checkout.php atau checkout.php)
+    if (str_starts_with($url, '/') && !str_starts_with($url, '//')) {
+        return $url;
+    }
+    if (!preg_match('#^https?://#i', $url) && !str_contains($url, ':')) {
+        return APP_URL . '/' . ltrim($url, '/');
+    }
+    if (str_starts_with($url, APP_URL)) {
+        return $url;
+    }
+    return $fallback;
+}
+
+/**
+ * Bangun URL gambar yang aman (support DB media_files via image.php + placeholder lokal)
+ */
+function urlGambar(?string $path): string {
+    $path = trim((string)$path);
+    if ($path === '') {
+        return APP_URL . '/assets/img/placeholder.svg';
+    }
+    if (preg_match('#^https?://#i', $path)) {
+        return $path;
+    }
+    $path = str_replace('\\', '/', $path);
+    $path = ltrim($path, '/');
+    if (str_starts_with($path, 'uploads/')) {
+        $path = substr($path, strlen('uploads/'));
+    }
+    if ($path === '') {
+        return APP_URL . '/assets/img/placeholder.svg';
+    }
+    $encoded = implode('/', array_map('rawurlencode', explode('/', $path)));
+    return APP_URL . '/image.php?file=' . $encoded;
 }
 
 /**
@@ -453,59 +504,91 @@ function getProdukUnggulan(int $limit = 8): array {
 // ---- Ongkir & Estimasi Pengiriman ---------------------------------------
 
 /**
- * Ongkir gratis jika ambang subtotal terpenuhi; selain itu dihitung berdasarkan jarak.
+ * Hitung jarak garis lurus (km) menggunakan formula Haversine
  */
-function hitungOngkir(float $jarakKm, string $metode = 'kirim', float $subtotal = 0): float {
-    if ($metode === 'ambil' || $subtotal >= getMinOrderPengiriman()) return 0;
-    $cfg = getOngkirConfig();
-    $ongkir = round($jarakKm * $cfg['per_km']);
-    return max($ongkir, $cfg['minimum']);
+function hitungJarakHaversineKm(float $lat1, float $lng1, float $lat2, float $lng2): float {
+    $r = 6371.0;
+    $dLat = deg2rad($lat2 - $lat1);
+    $dLng = deg2rad($lng2 - $lng1);
+    $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLng / 2) ** 2;
+    return $r * 2 * atan2(sqrt($a), sqrt(max(0.0, 1 - $a)));
 }
 
 /**
- * Hitung estimasi waktu tunggu pemesanan & pengiriman sesuai SOP toko
+ * Tarif normal ongkir per jarak sesuai konfigurasi sistem (dengan biaya minimum).
  */
-function hitungEstimasiPengiriman(float $jarakKm = 0, string $metode = 'kirim', float $totalBeratKg = 0): array {
-    $cfg    = getOngkirConfig();
-    $cutoff = $cfg['cutoff'] ?: '14:00';
-    $jamSkr = date('H:i');
-    $hari   = (int)date('N'); // 1=Senin ... 7=Minggu
-    $lewatCutoff = ($hari === 7 || $jamSkr >= $cutoff || $jamSkr < '07:00');
+function tarifNormalOngkir(float $jarakKm): float {
+    $cfg   = getOngkirConfig();
+    $jarak = max(0.0, $jarakKm);
+    return max(round($jarak * $cfg['per_km']), $cfg['minimum']);
+}
 
+/**
+ * Hitung ongkos kirim terpusat:
+ * - Ambil di toko: Rp 0
+ * - Total belanja < Rp300.000: tarif normal untuk jarak berapa pun
+ * - Total belanja Rp300.000 s.d. Rp700.000: gratis s.d. 20 km; > 20 km = 50% x tarif normal untuk (jarak - 20) km
+ * - Total belanja > Rp700.000: gratis s.d. 40 km; > 40 km = 50% x tarif normal untuk (jarak - 40) km
+ */
+function hitungOngkir(float $jarakKm, string $metode = 'kirim', float $subtotal = 0): float {
     if ($metode === 'ambil') {
-        $ringkas = (string)getPengaturan('estimasi_siap_ambil', '1 - 2 jam setelah pembayaran terverifikasi');
-        $detail  = $hari === 7
-            ? 'Toko tutup hari Minggu. Barang dapat diambil pada hari Senin mulai pukul 07.00 WIB.'
-            : 'Ambil langsung di toko (' . TOKO_ALAMAT . ') pada jam operasional Senin–Sabtu 07.00–17.00 WIB.';
-        return [
-            'ringkas'         => $ringkas,
-            'detail'          => $detail,
-            'cutoff_jam'      => $cutoff,
-            'is_after_cutoff' => $lewatCutoff,
-        ];
+        return 0.0;
+    }
+    $jarak = max(0.0, $jarakKm);
+    $cfg   = getOngkirConfig();
+    $tier1 = $cfg['tier1'];
+    $tier2 = $cfg['tier2'];
+
+    if ($subtotal < $tier1) {
+        return tarifNormalOngkir($jarak);
     }
 
-    if ($jarakKm <= $cfg['gratis_km']) {
-        $ringkas = (string)getPengaturan('estimasi_kirim_dekat', '2 - 4 jam (Same-Day jika lunas < 14.00 WIB)');
-    } elseif ($jarakKm <= 15) {
-        $ringkas = (string)getPengaturan('estimasi_kirim_sedang', '3 - 6 jam (Same-Day / maksimal H+1)');
-    } else {
-        $ringkas = (string)getPengaturan('estimasi_kirim_jauh', '1 - 2 hari kerja (penjadwalan armada)');
+    if ($subtotal <= $tier2) {
+        if ($jarak <= $cfg['jarak_tier1']) {
+            return 0.0;
+        }
+        $kelebihan = $jarak - $cfg['jarak_tier1'];
+        return round(0.5 * tarifNormalOngkir($kelebihan));
     }
 
-    $catatanWaktu = $lewatCutoff
-        ? "Karena pesanan dibuat di luar jam batas pengiriman ({$cutoff} WIB) atau hari Minggu, pengiriman dijadwalkan pada hari kerja berikutnya pukul 08.00–12.00 WIB."
-        : "Pembayaran terverifikasi sebelum pukul {$cutoff} WIB akan diproses & dikirim di hari yang sama (jam operasional 07.00–17.00 WIB).";
+    if ($jarak <= $cfg['jarak_tier2']) {
+        return 0.0;
+    }
+    $kelebihan = $jarak - $cfg['jarak_tier2'];
+    return round(0.5 * tarifNormalOngkir($kelebihan));
+}
 
-    if ($totalBeratKg >= 500) {
-        $catatanWaktu .= ' Muatan berat (≥ 500 kg) membutuhkan tambahan waktu muat ±1 jam.';
+/**
+ * Cek apakah TB. Agung Jaya sedang buka pada waktu WIB tertentu.
+ * Jam buka: setiap hari 06.45 - 16.30 WIB, khusus Jumat tutup pukul 11.30 WIB.
+ */
+function tokoSedangBuka(?int $timestamp = null): array {
+    $ts      = $timestamp ?? time();
+    $hariN   = (int)date('N', $ts); // 5 = Jumat
+    $jamMenit = date('H:i', $ts);
+    $buka    = (string)getPengaturan('jam_buka', '06:45');
+    $tutup   = ($hariN === 5)
+        ? (string)getPengaturan('jam_tutup_jumat', '11:30')
+        : (string)getPengaturan('jam_tutup', '16:30');
+
+    $sedangBuka = ($jamMenit >= $buka && $jamMenit <= $tutup);
+    $ketJam     = ($hariN === 5)
+        ? "Jumat {$buka} – {$tutup} WIB"
+        : "Setiap hari {$buka} – {$tutup} WIB (Jumat tutup 11.30 WIB)";
+
+    $pesanTutup = '';
+    if (!$sedangBuka) {
+        $kapan = ($jamMenit < $buka) ? "hari ini pukul {$buka} WIB" : "besok pukul {$buka} WIB";
+        $pesanTutup = "Saat ini di luar jam operasional toko ({$ketJam}). Konfirmasi pembayaran dan estimasi pengiriman akan diproses saat toko buka {$kapan}.";
     }
 
     return [
-        'ringkas'         => $ringkas,
-        'detail'          => $catatanWaktu,
-        'cutoff_jam'      => $cutoff,
-        'is_after_cutoff' => $lewatCutoff,
+        'buka'        => $sedangBuka,
+        'jam_buka'    => $buka,
+        'jam_tutup'   => $tutup,
+        'is_jumat'    => ($hariN === 5),
+        'ket_jam'     => $ketJam,
+        'pesan_tutup' => $pesanTutup,
     ];
 }
 
@@ -554,4 +637,48 @@ function uploadGambar(array $file, string $subfolder = 'produk'): string|false
 {
     $db = getDB();
     return uploadImageToDatabase($db, $file, $subfolder, 800, 75);
+}
+
+// ---- Rekening Bank Transfer -------------------------------------------
+
+/**
+ * Ambil daftar rekening bank transfer dari database.
+ */
+function getDaftarRekeningBank(PDO $db, bool $hanyaAktif = true): array
+{
+    try {
+        $sql = 'SELECT id, nama_bank, nomor_rekening, atas_nama, keterangan, aktif, urutan
+                FROM rekening_bank';
+        if ($hanyaAktif) {
+            $sql .= " WHERE aktif = 1 AND TRIM(COALESCE(nomor_rekening, '')) <> ''";
+        }
+        $sql .= ' ORDER BY urutan ASC, id ASC';
+        return $db->query($sql)->fetchAll() ?: [];
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+/**
+ * Ambil detail satu rekening bank berdasarkan ID.
+ */
+function getRekeningBankById(PDO $db, int $id, bool $hanyaAktif = true): ?array
+{
+    if ($id <= 0) {
+        return null;
+    }
+    try {
+        $sql = 'SELECT id, nama_bank, nomor_rekening, atas_nama, keterangan, aktif, urutan
+                FROM rekening_bank
+                WHERE id = ?';
+        if ($hanyaAktif) {
+            $sql .= " AND aktif = 1 AND TRIM(COALESCE(nomor_rekening, '')) <> ''";
+        }
+        $stmt = $db->prepare($sql . ' LIMIT 1');
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    } catch (Throwable $e) {
+        return null;
+    }
 }

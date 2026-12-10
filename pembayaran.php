@@ -5,21 +5,66 @@ require_once __DIR__ . '/includes/image_db_helper.php';
 
 $db = getDB();
 
-$pesananId  = (int)($_GET['id'] ?? 0);
-$guestToken = trim($_GET['token'] ?? '');
-$stmt = $db->prepare(
-    'SELECT p.*, COALESCE(pg.nama, p.nama_penerima) AS pengguna_nama
-     FROM pesanan p
-     LEFT JOIN pengguna pg ON pg.id = p.pengguna_id
-     WHERE p.id = ?'
-);
-$stmt->execute([$pesananId]);
-$pesanan = $stmt->fetch();
-if (!$pesanan || !bolehAksesPesanan($pesanan, $guestToken)) {
-    redirectDenganPesan(APP_URL . '/pesanan.php', 'warning', 'Pesanan tidak ditemukan atau akses ditolak. Silakan lacak dengan Kode Pesanan & No. Telepon.');
+$pesananId = (int)($_GET['id'] ?? 0);
+
+// ---- Proteksi Server-Side: Wajib Login Sebelum Akses Pembayaran (Tugas 4) ----
+if (!cekLogin()) {
+    $currentUrl = $_SERVER['REQUEST_URI'] ?? (APP_URL . '/pembayaran.php' . ($pesananId ? '?id=' . $pesananId : ''));
+    $_SESSION['redirect_after_login'] = sanitizeRedirectUrl($currentUrl, APP_URL . '/pesanan.php');
+    $nextParam = urlencode($_SESSION['redirect_after_login']);
+
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        redirectDenganPesan(
+            APP_URL . '/auth/login.php?next=' . $nextParam,
+            'error',
+            'Silakan login atau daftar terlebih dahulu sebelum melakukan pembayaran.'
+        );
+    }
+
+    $pageTitle = 'Login Diperlukan untuk Pembayaran';
+    require_once __DIR__ . '/includes/header.php';
+    ?>
+    <div class="container py-5" style="max-width:580px">
+        <div class="card border-0 shadow-sm text-center p-4 p-md-5" style="border-radius:16px">
+            <div class="mb-3">
+                <span class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning" style="width:72px;height:72px;font-size:30px">
+                    <i class="fas fa-lock"></i>
+                </span>
+            </div>
+            <h4 class="fw-800 mb-2">Login Diperlukan untuk Mengakses Pembayaran</h4>
+            <p class="text-muted small mb-4">
+                Halaman pembayaran hanya dapat diakses oleh pelanggan yang sudah login.
+                Setelah masuk atau mendaftar, Anda akan langsung diarahkan kembali ke halaman ini.
+            </p>
+            <div class="d-grid gap-2 d-sm-flex justify-content-sm-center">
+                <a href="<?= APP_URL ?>/auth/login.php?next=<?= $nextParam ?>" class="btn btn-warning fw-700 px-4 py-2">
+                    <i class="fas fa-sign-in-alt me-2"></i>Login
+                </a>
+                <a href="<?= APP_URL ?>/auth/register.php?next=<?= $nextParam ?>" class="btn btn-outline-dark fw-600 px-4 py-2">
+                    <i class="fas fa-user-plus me-2"></i>Daftar
+                </a>
+            </div>
+        </div>
+    </div>
+    <?php
+    require_once __DIR__ . '/includes/footer.php';
+    exit;
 }
 
-$tokenQuery = !empty($pesanan['guest_token']) ? '&token=' . urlencode($pesanan['guest_token']) : '';
+$uid  = (int)$_SESSION['pengguna_id'];
+$csrf = generateCSRF();
+
+$stmt = $db->prepare(
+    'SELECT p.*, pg.nama AS pengguna_nama
+     FROM pesanan p
+     JOIN pengguna pg ON pg.id = p.pengguna_id
+     WHERE p.id = ? AND p.pengguna_id = ?'
+);
+$stmt->execute([$pesananId, $uid]);
+$pesanan = $stmt->fetch();
+if (!$pesanan) {
+    redirectDenganPesan(APP_URL . '/pesanan.php', 'warning', 'Pesanan tidak ditemukan atau bukan milik akun Anda.');
+}
 
 // Ambil detail item
 $stmtDetail = $db->prepare('SELECT * FROM detail_pesanan WHERE pesanan_id = ?');
@@ -30,15 +75,27 @@ $totalQtyBarang = array_sum(array_map(fn($d) => (int)$d['jumlah'], $details));
 // ---- Handle upload bukti transfer (Database Blob + Kompresi) ----
 $fileBukti = $_FILES['bukti_transfer'] ?? $_FILES['bukti'] ?? null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $fileBukti && !empty($fileBukti['name'])) {
+    if (!validasiCSRF($_POST['csrf_token'] ?? '')) {
+        redirectDenganPesan(APP_URL . '/pembayaran.php?id=' . $pesananId, 'error', 'Token keamanan tidak valid. Silakan muat ulang halaman.');
+    }
     $path = uploadImageToDatabase($db, $fileBukti, 'bukti', 800, 75);
     if ($path) {
-        $db->prepare('UPDATE pesanan SET bukti_transfer = ?, tanggal_bayar = NOW(), status_bayar = "pending" WHERE id = ?')
-           ->execute([$path, $pesananId]);
-        redirectDenganPesan(APP_URL . '/pesanan.php?kode=' . urlencode($pesanan['kode_pesanan']), 'sukses', 'Bukti transfer berhasil diunggah. Admin akan memverifikasi pembayaran Anda.');
+        $db->prepare('UPDATE pesanan SET bukti_transfer = ?, tanggal_bayar = NOW(), status_bayar = "pending" WHERE id = ? AND pengguna_id = ?')
+           ->execute([$path, $pesananId, $uid]);
+        redirectDenganPesan(
+            APP_URL . '/pesanan.php?kode=' . urlencode($pesanan['kode_pesanan']) . '&bayar_konfirmasi=1',
+            'sukses',
+            'Bukti pembayaran berhasil diunggah. Mohon tunggu sekitar 5 menit untuk konfirmasi dari toko beserta estimasi waktu pengiriman barang.'
+        );
     } else {
-        redirectDenganPesan(APP_URL . '/pembayaran.php?id=' . $pesananId . $tokenQuery, 'error', 'Upload gagal. Pastikan file gambar (JPG/PNG/WEBP) valid.');
+        redirectDenganPesan(APP_URL . '/pembayaran.php?id=' . $pesananId, 'error', 'Upload gagal. Pastikan file gambar (JPG/PNG/WEBP) valid.');
     }
 }
+
+$statusJamToko = tokoSedangBuka();
+
+$emailKonfInfo = $_SESSION['email_konfirmasi_info'] ?? null;
+unset($_SESSION['email_konfirmasi_info']);
 
 $pageTitle = 'Pembayaran — ' . $pesanan['kode_pesanan'];
 require_once __DIR__ . '/includes/header.php';
@@ -46,7 +103,24 @@ require_once __DIR__ . '/includes/header.php';
 
 <div class="container py-4" style="max-width:680px">
     <h3 class="section-title mb-1">Pembayaran</h3>
-    <p class="text-muted mb-4">Kode Pesanan: <strong class="text-warning"><?= $pesanan['kode_pesanan'] ?></strong></p>
+    <p class="text-muted mb-3">Kode Pesanan: <strong class="text-warning"><?= $pesanan['kode_pesanan'] ?></strong></p>
+
+    <?php if ($emailKonfInfo && ($emailKonfInfo['kode'] ?? '') === $pesanan['kode_pesanan']): ?>
+        <?php $mailOk = !empty($emailKonfInfo['status']['terkirim']); ?>
+        <div class="alert alert-<?= $mailOk ? 'success' : 'info' ?> small d-flex align-items-start gap-2 mb-3">
+            <i class="fas fa-envelope mt-1"></i>
+            <div>
+                <?php if ($mailOk): ?>
+                    <strong>Pesan konfirmasi pesanan otomatis terkirim</strong> ke
+                    <strong><?= bersihkan($emailKonfInfo['email']) ?></strong>.
+                <?php else: ?>
+                    <strong>Pesan konfirmasi pesanan diproses</strong> untuk
+                    <strong><?= bersihkan($emailKonfInfo['email']) ?></strong>
+                    (<?= bersihkan($emailKonfInfo['status']['pesan'] ?? 'tercatat di log sistem') ?>).
+                <?php endif ?>
+            </div>
+        </div>
+    <?php endif ?>
 
     <!-- Ringkasan -->
     <div class="checkout-section mb-3">
@@ -130,12 +204,22 @@ require_once __DIR__ . '/includes/header.php';
         ?>
 
         <?php if ($pesanan['bukti_transfer']): ?>
-            <div class="alert alert-success d-flex align-items-center gap-2">
-                <i class="fas fa-check-circle fa-2x"></i>
-                <div><strong>Bukti Pembayaran Terkirim!</strong><br>Menunggu verifikasi admin. Kami akan segera konfirmasi pesanan Anda.</div>
+            <div class="alert alert-success">
+                <div class="d-flex align-items-start gap-2">
+                    <i class="fas fa-check-circle fa-lg mt-1"></i>
+                    <div>
+                        <strong>Bukti Pembayaran Terkirim!</strong><br>
+                        Mohon tunggu sekitar <strong>5 menit</strong> untuk konfirmasi dari toko beserta estimasi waktu pengiriman barang.
+                        <?php if (!$statusJamToko['buka']): ?>
+                            <div class="mt-2 p-2 rounded bg-warning-subtle text-dark small border border-warning">
+                                <i class="fas fa-clock me-1"></i><?= bersihkan($statusJamToko['pesan_tutup']) ?>
+                            </div>
+                        <?php endif ?>
+                    </div>
+                </div>
             </div>
             <div class="text-center mb-3">
-                <a href="<?= UPLOAD_URL . $pesanan['bukti_transfer'] ?>" target="_blank" class="btn btn-outline-secondary btn-sm">
+                <a href="<?= urlGambar($pesanan['bukti_transfer']) ?>" target="_blank" class="btn btn-outline-secondary btn-sm">
                     <i class="fas fa-eye me-1"></i>Lihat Bukti Pembayaran
                 </a>
             </div>
@@ -327,6 +411,7 @@ require_once __DIR__ . '/includes/header.php';
             <h6 class="fw-700 mb-1"><i class="fas fa-upload me-2 text-warning"></i>Upload Bukti Pembayaran</h6>
             <p class="text-muted small mb-3">Setelah transfer, upload screenshot/foto bukti pembayaran untuk verifikasi admin.</p>
             <form method="POST" enctype="multipart/form-data">
+                <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
                 <div class="mb-3">
                     <input type="file" name="bukti_transfer" class="form-control" accept="image/*" required>
                     <div class="form-text">Format JPG/PNG/WEBP, kompresi otomatis ke database.</div>
@@ -339,7 +424,11 @@ require_once __DIR__ . '/includes/header.php';
 
         <?php endif // bukti_transfer ?>
 
-    <?php else: ?>
+    <?php else:
+        $bankTujuanNama  = trim((string)($pesanan['bank_tujuan'] ?? '')) ?: TRANSFER_BANK;
+        $bankTujuanNorek = trim((string)($pesanan['rekening_tujuan'] ?? '')) ?: TRANSFER_NO_REK;
+        $bankTujuanAn    = trim((string)($pesanan['atas_nama_tujuan'] ?? '')) ?: TRANSFER_ATASNAMA;
+    ?>
         <!-- ---- TRANSFER MANUAL ---- -->
         <div class="checkout-section">
             <h5 class="fw-700 mb-3"><i class="fas fa-university me-2 text-warning"></i>Transfer Bank Manual</h5>
@@ -354,19 +443,19 @@ require_once __DIR__ . '/includes/header.php';
                 <div class="row g-2 text-center">
                     <div class="col-4">
                         <div class="text-muted small">Bank</div>
-                        <div class="fw-700 fs-5"><?= TRANSFER_BANK ?></div>
+                        <div class="fw-700 fs-5"><?= bersihkan($bankTujuanNama) ?></div>
                     </div>
                     <div class="col-4">
                         <div class="text-muted small">No. Rekening</div>
-                        <div class="fw-700 fs-5" id="noRek"><?= TRANSFER_NO_REK ?></div>
+                        <div class="fw-700 fs-5 font-monospace" id="noRek"><?= bersihkan($bankTujuanNorek) ?></div>
                     </div>
                     <div class="col-4">
                         <div class="text-muted small">Atas Nama</div>
-                        <div class="fw-700"><?= TRANSFER_ATASNAMA ?></div>
+                        <div class="fw-700"><?= bersihkan($bankTujuanAn) ?></div>
                     </div>
                 </div>
                 <div class="text-center mt-2">
-                    <button class="btn btn-sm btn-outline-secondary" onclick="salin()">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="salinTeks(<?= json_encode($bankTujuanNorek) ?>,'noRek')">
                         <i class="fas fa-copy me-1"></i>Salin No. Rekening
                     </button>
                 </div>
@@ -374,12 +463,13 @@ require_once __DIR__ . '/includes/header.php';
 
             <div class="alert alert-info small">
                 <i class="fas fa-info-circle me-2"></i>
-                Transfer tepat <strong><?= formatRupiah($pesanan['total']) ?></strong> (jumlah unik memudahkan verifikasi)
+                Total yang harus dibayar: <strong><?= formatRupiah($pesanan['total']) ?></strong> (transfer sesuai total agar verifikasi lebih cepat)
             </div>
 
             <!-- Upload bukti -->
             <h6 class="fw-700 mt-3">Upload Bukti Transfer</h6>
             <form method="POST" enctype="multipart/form-data">
+                <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
                 <div class="mb-3">
                     <input type="file" name="bukti_transfer" class="form-control" accept="image/*" required>
                     <div class="form-text">Format JPG/PNG/WEBP, kompresi otomatis ke database.</div>
@@ -391,8 +481,14 @@ require_once __DIR__ . '/includes/header.php';
 
             <?php if ($pesanan['bukti_transfer']): ?>
                 <div class="mt-3 alert alert-success">
-                    <i class="fas fa-check me-2"></i>Bukti transfer sudah diunggah. Menunggu verifikasi admin.
-                    <br><a href="<?= UPLOAD_URL . $pesanan['bukti_transfer'] ?>" target="_blank">Lihat bukti</a>
+                    <i class="fas fa-check me-2"></i><strong>Bukti transfer sudah diunggah.</strong>
+                    Mohon tunggu sekitar <strong>5 menit</strong> untuk konfirmasi dari toko beserta estimasi waktu pengiriman barang.
+                    <?php if (!$statusJamToko['buka']): ?>
+                        <div class="mt-2 p-2 rounded bg-warning-subtle text-dark small border border-warning">
+                            <i class="fas fa-clock me-1"></i><?= bersihkan($statusJamToko['pesan_tutup']) ?>
+                        </div>
+                    <?php endif ?>
+                    <br><a href="<?= urlGambar($pesanan['bukti_transfer']) ?>" target="_blank">Lihat bukti</a>
                 </div>
             <?php endif ?>
         </div>
@@ -406,11 +502,6 @@ require_once __DIR__ . '/includes/header.php';
 </div>
 
 <script>
-function salin() {
-    navigator.clipboard.writeText('<?= TRANSFER_NO_REK ?>').then(() => {
-        Swal.fire({icon:'success', title:'Disalin!', text:'Nomor rekening berhasil disalin.', timer:1500, showConfirmButton:false});
-    });
-}
 function salinTeks(teks, elId) {
     navigator.clipboard.writeText(teks).then(() => {
         Swal.fire({icon:'success', title:'Disalin!', text: teks + ' berhasil disalin.', timer:1500, showConfirmButton:false});

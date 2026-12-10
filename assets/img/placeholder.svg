@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300">
+  <rect width="400" height="300" fill="#f1f5f9"/>
+  <rect x="16" y="16" width="368" height="268" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+  <g transform="translate(160, 82)" fill="none" stroke="#f59e0b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="0" y="0" width="80" height="64" rx="10" fill="#fffbeb"/>
+    <circle cx="26" cy="24" r="7" fill="#f59e0b"/>
+    <path d="M8 54l18-18 14 14 12-12 20 16"/>
+  </g>
+  <text x="200" y="182" text-anchor="middle" font-family="Arial, sans-serif" font-size="15" font-weight="700" fill="#1e293b">TB. AGUNG JAYA</text>
+  <text x="200" y="205" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" fill="#64748b">Gambar belum tersedia</text>
+</svg>

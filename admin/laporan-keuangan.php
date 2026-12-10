@@ -320,7 +320,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="<?= APP_URL ?>/assets/css/style.css">
+    <link rel="stylesheet" href="<?= APP_URL ?>/assets/css/style.css?v=<?= @filemtime(__DIR__ . '/../assets/css/style.css') ?>">
     <style>@media print { .no-print{display:none!important} .admin-sidebar{display:none!important} .admin-content{margin-left:0!important} }</style>
 </head>
 <body>
@@ -488,7 +488,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
                     </div>
                     <div class="mb-2">
                         <label class="form-label small fw-600">Keterangan</label>
-                        <input type="text" name="keterangan" class="form-control form-control-sm" placeholder="Contoh: Solar pikap pengiriman Bangkalan" required>
+                        <input type="text" name="keterangan" class="form-control form-control-sm" placeholder="Contoh: Solar pikap pengiriman Ngawi" required>
                     </div>
                     <div class="mb-3">
                         <label class="form-label small fw-600">Nominal (Rp)</label>

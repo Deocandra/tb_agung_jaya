@@ -2,7 +2,16 @@
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/functions.php';
 
-if (cekLogin()) { header('Location: ' . APP_URL); exit; }
+if (!empty($_GET['next'])) {
+    $_SESSION['redirect_after_login'] = sanitizeRedirectUrl($_GET['next'], APP_URL);
+}
+
+if (cekLogin()) {
+    $redir = sanitizeRedirectUrl($_SESSION['redirect_after_login'] ?? '', APP_URL);
+    unset($_SESSION['redirect_after_login']);
+    header('Location: ' . $redir);
+    exit;
+}
 
 $csrf   = generateCSRF();
 $errors = [];
@@ -62,7 +71,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_SESSION['pengguna_nama'] = $inputs['nama'];
                 sinkronkanKeranjangGuestKeDB($db, $id_baru);
 
-                redirectDenganPesan(APP_URL, 'sukses', 'Selamat datang, ' . $inputs['nama'] . '! Akun Anda berhasil dibuat.');
+                $redirect = sanitizeRedirectUrl($_SESSION['redirect_after_login'] ?? '', APP_URL);
+                unset($_SESSION['redirect_after_login']);
+                redirectDenganPesan($redirect, 'sukses', 'Selamat datang, ' . $inputs['nama'] . '! Akun Anda berhasil dibuat.');
             }
         }
     }
@@ -90,7 +101,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <div class="text-center mb-4">
         <div class="fw-800 mb-1" style="font-size:28px;color:#1e293b">
             <i class="fas fa-hard-hat" style="color:#f59e0b"></i>
-            TB <span style="color:#f59e0b">AGUNG JAYA</span>
+            TB. <span style="color:#f59e0b">AGUNG JAYA</span>
         </div>
         <p class="text-muted mb-0">Buat akun baru</p>
     </div>
@@ -178,7 +189,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </button>
 
         <p class="text-center text-muted mt-3 mb-0" style="font-size:12px">
-            Dengan mendaftar, Anda menyetujui Syarat & Ketentuan TB Agung Jaya.
+            Dengan mendaftar, Anda menyetujui Syarat & Ketentuan TB. Agung Jaya.
         </p>
     </form>
 

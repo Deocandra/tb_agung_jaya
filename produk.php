@@ -60,19 +60,19 @@ require_once __DIR__ . '/includes/header.php';
             <div class="detail-gallery">
                 <!-- Gambar utama -->
                 <img id="mainImg"
-                     src="<?= $produk['gambar_utama'] ? UPLOAD_URL . $produk['gambar_utama'] : 'https://via.placeholder.com/500x380?text=' . urlencode($produk['nama']) ?>"
+                     src="<?= urlGambar($produk['gambar_utama']) ?>"
                      alt="<?= bersihkan($produk['nama']) ?>"
                      class="main-img mb-2">
                 <!-- Thumbnail -->
                 <?php if (!empty($gambarList)): ?>
                     <div class="thumb-wrap">
                         <?php if ($produk['gambar_utama']): ?>
-                            <img src="<?= UPLOAD_URL . $produk['gambar_utama'] ?>"
+                            <img src="<?= urlGambar($produk['gambar_utama']) ?>"
                                  class="active" onclick="gantiGambar(this)"
                                  alt="Gambar utama">
                         <?php endif ?>
                         <?php foreach ($gambarList as $g): ?>
-                            <img src="<?= UPLOAD_URL . $g['path'] ?>"
+                            <img src="<?= urlGambar($g['path']) ?>"
                                  onclick="gantiGambar(this)"
                                  alt="Galeri">
                         <?php endforeach ?>
@@ -189,8 +189,13 @@ require_once __DIR__ . '/includes/header.php';
                     <div class="p-2 bg-light rounded d-flex align-items-start gap-2 h-100">
                         <i class="fas fa-truck text-warning mt-1"></i>
                         <div style="font-size:12px">
-                            <div class="fw-700">Layanan Pengiriman</div>
-                            <div class="text-muted">Antar tetap tersedia. Gratis ongkir mulai <strong><?= formatRupiah($minOrderKirimDet) ?></strong>; di bawahnya ongkir dihitung berdasarkan jarak. Ambil di toko juga tersedia.</div>
+                            <div class="fw-700 d-inline-flex align-items-center gap-1">
+                                Layanan Pengiriman
+                                <button type="button" class="btn btn-link p-0 border-0 text-warning" data-bs-toggle="modal" data-bs-target="#modalInfoOngkir" title="Rincian aturan ongkir" aria-label="Rincian aturan ongkir">
+                                    <i class="fas fa-info-circle"></i>
+                                </button>
+                            </div>
+                            <div class="text-muted">Gratis ongkir s.d. 20 km (belanja Rp 300 rb–700 rb) &amp; s.d. 40 km (&gt; Rp 700 rb). Di bawah Rp 300 rb berlaku tarif normal.</div>
                         </div>
                     </div>
                 </div>
@@ -241,20 +246,21 @@ require_once __DIR__ . '/includes/header.php';
             <div class="tab-pane fade" id="pengiriman">
                 <div class="row g-3">
                     <div class="col-md-6">
-                        <h6 class="fw-700"><i class="fas fa-truck me-2 text-warning"></i>SOP &amp; Layanan Pengiriman</h6>
+                        <h6 class="fw-700"><i class="fas fa-truck me-2 text-warning"></i>Aturan &amp; Layanan Pengiriman</h6>
                         <ul class="text-muted small">
-                            <li><strong>Diantar Armada:</strong> Ongkir gratis jika subtotal mencapai <?= formatRupiah($minOrderKirimDet) ?>; di bawahnya <?= formatRupiah($ongkirCfgDet['per_km']) ?>/km dengan ongkir minimum <?= formatRupiah($ongkirCfgDet['minimum']) ?>.</li>
-                            <li><strong>Ambil Sendiri di Toko:</strong> Tersedia tanpa minimal belanja dan tanpa ongkos kirim.</li>
-                            <li><strong>Estimasi Pengiriman:</strong> Ditentukan admin setelah pesanan dikonfirmasi.</li>
-                            <li><strong>Batas Order Same-Day:</strong> Pembayaran terverifikasi sebelum pukul <?= bersihkan($ongkirCfgDet['cutoff']) ?> WIB (Senin–Sabtu 07.00–17.00 WIB)</li>
+                            <li><strong>Belanja &lt; Rp 300.000:</strong> Tarif normal (<?= formatRupiah($ongkirCfgDet['per_km']) ?>/km, min. <?= formatRupiah($ongkirCfgDet['minimum']) ?>).</li>
+                            <li><strong>Belanja Rp 300.000 – Rp 700.000:</strong> Gratis s.d. 20 km; &gt; 20 km bayar 50% tarif normal untuk (jarak - 20) km.</li>
+                            <li><strong>Belanja &gt; Rp 700.000:</strong> Gratis s.d. 40 km; &gt; 40 km bayar 50% tarif normal untuk (jarak - 40) km.</li>
+                            <li><strong>Ambil Sendiri di Toko:</strong> Tersedia tanpa ongkos kirim di <?= bersihkan(TOKO_ALAMAT) ?>.</li>
+                            <li><strong>Jam Buka Toko:</strong> <?= bersihkan(TOKO_JAM_BUKA) ?>.</li>
                         </ul>
                     </div>
                     <div class="col-md-6">
-                        <h6 class="fw-700"><i class="fas fa-undo me-2 text-warning"></i>Kebijakan Retur</h6>
+                        <h6 class="fw-700"><i class="fas fa-undo me-2 text-warning"></i>Kebijakan Pengembalian Barang</h6>
                         <ul class="text-muted small">
-                            <li>Retur diterima dalam 3×24 jam setelah barang diterima</li>
-                            <li>Produk harus dalam kondisi belum dipakai</li>
-                            <li>Hubungi CS WhatsApp untuk proses retur</li>
+                            <li>Pengajuan pengembalian hanya diterima jika <strong>barang dibawa langsung ke toko</strong>.</li>
+                            <li>Alamat toko: <?= bersihkan(TOKO_ALAMAT) ?> (Plus Code: <?= bersihkan(TOKO_PLUS_CODE) ?>).</li>
+                            <li>Jam buka: <?= bersihkan(TOKO_JAM_BUKA) ?>.</li>
                         </ul>
                     </div>
                 </div>
@@ -272,7 +278,7 @@ require_once __DIR__ . '/includes/header.php';
                         <div class="produk-card">
                             <div class="img-wrap">
                                 <a href="produk.php?slug=<?= $s['slug'] ?>">
-                                    <img src="<?= $s['gambar_utama'] ? UPLOAD_URL . $s['gambar_utama'] : 'https://via.placeholder.com/300x200?text=' . urlencode($s['nama']) ?>"
+                                    <img src="<?= urlGambar($s['gambar_utama']) ?>"
                                          alt="<?= bersihkan($s['nama']) ?>" loading="lazy">
                                 </a>
                             </div>

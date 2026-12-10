@@ -4,8 +4,7 @@ require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/functions.php';
 
 $db       = getDB();
-$pengguna = getPengguna(); // null jika pesan sebagai tamu (tanpa login)
-$isGuest  = !$pengguna;
+$pengguna = getPengguna();
 
 $summary     = getKeranjangSummary($db);
 $items       = $summary['items'];
@@ -14,16 +13,62 @@ $totalBerat  = $summary['total_berat'];
 $totalJenis  = $summary['total_jenis'];
 $totalBarang = $summary['total_barang'];
 
+// ---- Proteksi Server-Side Wajib Login Sebelum Bayar (Tugas 4) ----
+if (!$pengguna) {
+    $_SESSION['redirect_after_login'] = APP_URL . '/checkout.php';
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        redirectDenganPesan(APP_URL . '/auth/login.php?next=checkout.php', 'error', 'Silakan login atau daftar terlebih dahulu sebelum melanjutkan pembayaran.');
+    }
+    $pageTitle = 'Login untuk Melanjutkan Pembayaran';
+    require_once __DIR__ . '/includes/header.php';
+    ?>
+    <div class="container py-5" style="max-width:580px">
+        <div class="card border-0 shadow-sm text-center p-4 p-md-5" style="border-radius:16px">
+            <div class="mb-3">
+                <span class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning" style="width:72px;height:72px;font-size:30px">
+                    <i class="fas fa-lock"></i>
+                </span>
+            </div>
+            <h4 class="fw-800 mb-2">Login Diperlukan Sebelum Pembayaran</h4>
+            <p class="text-muted small mb-4">
+                Untuk keamanan transaksi, pelacakan status pengiriman, dan garansi pesanan, silakan masuk ke akun Anda atau buat akun baru terlebih dahulu.
+                <?php if ($totalBarang > 0): ?>
+                    <br><strong>Isi keranjang Anda (<?= $totalJenis ?> jenis · <?= $totalBarang ?> barang) tetap tersimpan otomatis.</strong>
+                <?php endif ?>
+            </p>
+            <div class="d-grid gap-2 d-sm-flex justify-content-sm-center">
+                <a href="<?= APP_URL ?>/auth/login.php?next=checkout.php" class="btn btn-warning fw-700 px-4 py-2">
+                    <i class="fas fa-sign-in-alt me-2"></i>Login Sekarang
+                </a>
+                <a href="<?= APP_URL ?>/auth/register.php?next=checkout.php" class="btn btn-outline-dark fw-600 px-4 py-2">
+                    <i class="fas fa-user-plus me-2"></i>Daftar Akun
+                </a>
+            </div>
+            <div class="mt-3">
+                <a href="<?= APP_URL ?>/keranjang.php" class="btn btn-link btn-sm text-muted text-decoration-none">
+                    <i class="fas fa-arrow-left me-1"></i>Kembali ke Keranjang
+                </a>
+            </div>
+        </div>
+    </div>
+    <?php
+    require_once __DIR__ . '/includes/footer.php';
+    exit;
+}
+
 if (empty($items)) {
     redirectDenganPesan(APP_URL . '/keranjang.php', 'warning', 'Keranjang Anda kosong.');
 }
 
-$minOrderKirim = getMinOrderPengiriman();
-$ongkirCfg     = getOngkirConfig();
+$minOrderKirim    = getMinOrderPengiriman();
+$tier2Ongkir      = getTier2Ongkir();
+$ongkirCfg        = getOngkirConfig();
 $memenuhiMinKirim = ($subtotal >= $minOrderKirim);
-$kurangMinKirim   = max(0, $minOrderKirim - $subtotal);
+$kurangTier1      = max(0, $minOrderKirim - $subtotal);
+$kurangTier2      = max(0, ($tier2Ongkir + 1) - $subtotal);
 
 $csrf = generateCSRF();
+$daftarBankAktif = getDaftarRekeningBank($db, true);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!validasiCSRF($_POST['csrf_token'] ?? '')) {
@@ -40,8 +85,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $lat              = (float)($_POST['lat']           ?? TOKO_LAT);
     $lng              = (float)($_POST['lng']           ?? TOKO_LNG);
     $jarakKm          = $metodePengiriman === 'ambil' ? 0.0 : max(0.0, (float)($_POST['jarak_km'] ?? 0));
-    $ongkir           = hitungOngkir($jarakKm, $metodePengiriman, $subtotal);
+    if ($metodePengiriman === 'kirim' && $jarakKm <= 0 && (abs($lat - TOKO_LAT) > 0.0001 || abs($lng - TOKO_LNG) > 0.0001)) {
+        $jarakKm = round(hitungJarakHaversineKm(TOKO_LAT, TOKO_LNG, $lat, $lng), 2);
+    }
     $metodeBayar      = $_POST['metode_bayar']          ?? '';
+    $rekeningBankId   = (int)($_POST['rekening_bank_id'] ?? 0);
+    $bankDipilih      = null;
     $catatan          = trim($_POST['catatan']          ?? '');
 
     $err = [];
@@ -72,16 +121,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     } else {
         $alamat   = 'Ambil di Toko — ' . TOKO_ALAMAT;
-        $kota     = $kota !== '' ? $kota : 'Bangkalan';
+        $kota     = $kota !== '' ? $kota : 'Ngawi';
         $provinsi = $provinsi !== '' ? $provinsi : 'Jawa Timur';
         $lat      = TOKO_LAT;
         $lng      = TOKO_LNG;
         $jarakKm  = 0.0;
-        $ongkir   = 0.0;
     }
 
     if (!in_array($metodeBayar, ['midtrans', 'transfer'], true)) {
         $err[] = 'Pilih metode pembayaran.';
+    } elseif ($metodeBayar === 'transfer') {
+        $bankDipilih = $rekeningBankId > 0 ? getRekeningBankById($db, $rekeningBankId, true) : null;
+        if (!$bankDipilih) {
+            $err[] = 'Pilih rekening bank tujuan transfer yang tersedia.';
+        }
     }
 
     if (!empty($err)) {
@@ -94,13 +147,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'alamat'            => $alamat,
             'kota'              => $kota,
             'provinsi'          => $provinsi,
+            'metode_bayar'      => $metodeBayar,
+            'rekening_bank_id'  => $rekeningBankId,
             'catatan'           => $catatan,
         ];
         header('Location: checkout.php');
         exit;
     }
-
-    $guestToken   = $isGuest ? bin2hex(random_bytes(16)) : null;
 
     // ---- Simpan pesanan secara atomik via PDO Transaction ----
     try {
@@ -143,6 +196,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ];
         }
 
+        // Hitung ulang ongkir di sisi server (tidak pernah percaya nilai dari browser)
         $ongkir      = hitungOngkir($jarakKm, $metodePengiriman, $subtotalDb);
         $total       = $subtotalDb + $ongkir;
 
@@ -153,27 +207,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $nextSeq = (int)$stmtMax->fetchColumn();
         $kodePesanan = $prefix . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
 
-        $punyaKolomGuest = tabelPunyaKolom($db, 'pesanan', 'is_guest');
-        $penggunaIdInsert = $pengguna ? (int)$pengguna['id'] : null;
+        $penggunaIdInsert = (int)$pengguna['id'];
+        $punyaKolomMetode = tabelPunyaKolom($db, 'pesanan', 'metode_pengiriman');
+        $punyaKolomEmail  = tabelPunyaKolom($db, 'pesanan', 'email_penerima');
+        $punyaKolomBank   = tabelPunyaKolom($db, 'pesanan', 'rekening_bank_id');
 
-        if ($punyaKolomGuest) {
+        $saveBankId   = ($metodeBayar === 'transfer' && $bankDipilih) ? (int)$bankDipilih['id'] : null;
+        $saveBankNama = ($metodeBayar === 'transfer' && $bankDipilih) ? $bankDipilih['nama_bank'] : null;
+        $saveBankNorek= ($metodeBayar === 'transfer' && $bankDipilih) ? $bankDipilih['nomor_rekening'] : null;
+        $saveBankAn   = ($metodeBayar === 'transfer' && $bankDipilih) ? $bankDipilih['atas_nama'] : null;
+
+        if ($punyaKolomMetode && $punyaKolomEmail && $punyaKolomBank) {
             $stmtIns = $db->prepare(
                 "INSERT INTO pesanan (
-                    kode_pesanan, pengguna_id, is_guest, guest_token,
+                    kode_pesanan, pengguna_id,
                     nama_penerima, telepon_penerima, email_penerima,
                     alamat_pengiriman, metode_pengiriman, kota_pengiriman, provinsi_pengiriman,
                     lat_tujuan, lng_tujuan, jarak_km, ongkos_kirim, estimasi_kirim,
-                    subtotal, total, metode_bayar, catatan, status_pesanan
-                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'menunggu')"
+                    subtotal, total, metode_bayar, rekening_bank_id, bank_tujuan, rekening_tujuan, atas_nama_tujuan,
+                    catatan, status_pesanan
+                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'menunggu')"
             );
             $stmtIns->execute([
                 $kodePesanan,
                 $penggunaIdInsert,
-                $isGuest ? 1 : 0,
-                $guestToken,
                 $nama,
                 $telepon,
-                $emailPenerima !== '' ? $emailPenerima : null,
+                $emailPenerima !== '' ? $emailPenerima : ($pengguna['email'] ?? null),
+                $alamat,
+                $metodePengiriman,
+                $kota,
+                $provinsi,
+                $lat,
+                $lng,
+                $jarakKm,
+                $ongkir,
+                null,
+                $subtotalDb,
+                $total,
+                $metodeBayar,
+                $saveBankId,
+                $saveBankNama,
+                $saveBankNorek,
+                $saveBankAn,
+                $catatan,
+            ]);
+        } elseif ($punyaKolomMetode && $punyaKolomEmail) {
+            $stmtIns = $db->prepare(
+                "INSERT INTO pesanan (
+                    kode_pesanan, pengguna_id,
+                    nama_penerima, telepon_penerima, email_penerima,
+                    alamat_pengiriman, metode_pengiriman, kota_pengiriman, provinsi_pengiriman,
+                    lat_tujuan, lng_tujuan, jarak_km, ongkos_kirim, estimasi_kirim,
+                    subtotal, total, metode_bayar, catatan, status_pesanan
+                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'menunggu')"
+            );
+            $stmtIns->execute([
+                $kodePesanan,
+                $penggunaIdInsert,
+                $nama,
+                $telepon,
+                $emailPenerima !== '' ? $emailPenerima : ($pengguna['email'] ?? null),
                 $alamat,
                 $metodePengiriman,
                 $kota,
@@ -189,18 +283,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $catatan,
             ]);
         } else {
-            // Fallback kompatibilitas jika migrasi SQL belum dijalankan
-            if ($penggunaIdInsert === null) {
-                $cekGuest = $db->query("SELECT id FROM pengguna WHERE email = 'tamu@tbagungjaya.local' LIMIT 1")->fetchColumn();
-                if ($cekGuest) {
-                    $penggunaIdInsert = (int)$cekGuest;
-                } else {
-                    $db->prepare(
-                        "INSERT INTO pengguna (nama, email, telepon, password, aktif) VALUES (?, 'tamu@tbagungjaya.local', '08000000000', ?, 0)"
-                    )->execute(['Pelanggan Tamu', password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT)]);
-                    $penggunaIdInsert = (int)$db->lastInsertId();
-                }
-            }
             $catatanSimpan = trim($catatan . ($metodePengiriman === 'ambil' ? ' [Ambil di Toko]' : ''));
             $stmtIns = $db->prepare(
                 "INSERT INTO pesanan (
@@ -231,13 +313,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ]);
         }
 
-        // Kosongkan keranjang
-        if ($pengguna) {
-            $db->prepare('DELETE FROM keranjang WHERE pengguna_id = ?')->execute([$pengguna['id']]);
-        } else {
-            unset($_SESSION['guest_cart']);
-            simpanAksesPesananGuest($pesananId, (string)$guestToken);
-        }
+        // Kosongkan keranjang user
+        $db->prepare('DELETE FROM keranjang WHERE pengguna_id = ?')->execute([$pengguna['id']]);
 
         $db->commit();
     } catch (Throwable $e) {
@@ -251,9 +328,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirectDenganPesan(APP_URL . '/checkout.php', 'error', $msg);
     }
 
-    $items    = $verifiedItems;
-    $subtotal = $subtotalDb;
-    $redirectBayar = APP_URL . '/pembayaran.php?id=' . $pesananId . ($guestToken ? '&token=' . urlencode($guestToken) : '');
+    $items         = $verifiedItems;
+    $subtotal      = $subtotalDb;
+    $redirectBayar = APP_URL . '/pembayaran.php?id=' . $pesananId;
 
     if ($metodeBayar === 'midtrans') {
         if ($total <= 0 || !$kodePesanan) {
@@ -274,7 +351,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'customer_details' => [
                 'first_name' => $nama,
                 'phone'      => $telepon,
-                'email'      => $emailPenerima !== '' ? $emailPenerima : 'tamu@tbagungjaya.com',
+                'email'      => $emailPenerima !== '' ? $emailPenerima : ($pengguna['email'] ?? ''),
             ],
             'item_details' => array_map(function ($i) {
                 return [
@@ -345,7 +422,9 @@ unset($_SESSION['checkout_error'], $_SESSION['checkout_input']);
 $val = fn(string $key, string $fallback = '') =>
     htmlspecialchars((string)($checkoutInput[$key] ?? $fallback), ENT_QUOTES, 'UTF-8');
 
-$metodeDefault = $checkoutInput['metode_pengiriman'] ?? ($memenuhiMinKirim ? 'kirim' : 'ambil');
+$metodeDefault      = $checkoutInput['metode_pengiriman'] ?? 'kirim';
+$metodeBayarDefault = $checkoutInput['metode_bayar'] ?? '';
+$bankDefaultId      = (int)($checkoutInput['rekening_bank_id'] ?? 0);
 $pageTitle = 'Checkout';
 require_once __DIR__ . '/includes/header.php';
 ?>
@@ -444,16 +523,6 @@ require_once __DIR__ . '/includes/header.php';
         </ol>
     </nav>
 
-    <?php if ($isGuest): ?>
-        <div class="alert alert-success d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
-            <div>
-                <i class="fas fa-bolt me-2"></i>
-                <strong>Checkout Cepat Tanpa Login!</strong> Anda tidak perlu membuat akun untuk memesan. Simpan kode pesanan setelah transaksi untuk melacak pengiriman.
-            </div>
-            <a href="auth/login.php" class="btn btn-sm btn-outline-success fw-600">Sudah Punya Akun? Masuk</a>
-        </div>
-    <?php endif ?>
-
     <?php if (!empty($checkoutErrors)): ?>
         <div class="alert alert-danger">
             <ul class="mb-0">
@@ -474,9 +543,15 @@ require_once __DIR__ . '/includes/header.php';
             <!-- ====== KIRI: FORM ====== -->
             <div class="col-lg-7">
 
-                <!-- 1. Metode Penerimaan & SOP Minimal Order -->
+                <!-- 1. Metode Penerimaan & Aturan Ongkir -->
                 <div class="checkout-section">
-                    <h5><i class="fas fa-shipping-fast me-2"></i>Pilih Metode Penerimaan</h5>
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h5 class="mb-0"><i class="fas fa-shipping-fast me-2"></i>Metode Penerimaan</h5>
+                        <button type="button" class="btn btn-sm btn-outline-warning text-dark fw-600"
+                                data-bs-toggle="modal" data-bs-target="#modalInfoOngkir">
+                            <i class="fas fa-info-circle me-1"></i>Rincian Aturan Ongkir
+                        </button>
+                    </div>
                     <div class="row g-3">
                         <div class="col-md-6">
                             <div class="opsi-pengiriman-card <?= $metodeDefault === 'kirim' ? 'selected' : '' ?>"
@@ -488,17 +563,21 @@ require_once __DIR__ . '/includes/header.php';
                                     <div>
                                         <div class="fw-700">Diantar Armada Toko</div>
                                         <div class="small text-muted">
-                                            <?php if ($memenuhiMinKirim): ?>
-                                                Gratis ongkir untuk pesanan mulai <?= formatRupiah($minOrderKirim) ?>
+                                            <?php if ($subtotal > $tier2Ongkir): ?>
+                                                Gratis ongkir s.d. 40 km (&gt; 40 km diskon 50%)
+                                            <?php elseif ($memenuhiMinKirim): ?>
+                                                Gratis ongkir s.d. 20 km (&gt; 20 km diskon 50%)
                                             <?php else: ?>
-                                                Ongkir dihitung berdasarkan jarak; gratis mulai <?= formatRupiah($minOrderKirim) ?>
+                                                Tarif normal <?= formatRupiah($ongkirCfg['per_km']) ?>/km (min. <?= formatRupiah($ongkirCfg['minimum']) ?>)
                                             <?php endif ?>
                                         </div>
                                         <div class="mt-2">
-                                            <?php if ($memenuhiMinKirim): ?>
-                                                <span class="badge bg-success">Gratis Ongkir ✓</span>
+                                            <?php if ($subtotal > $tier2Ongkir): ?>
+                                                <span class="badge bg-success">Gratis Ongkir s.d. 40 km ✓</span>
+                                            <?php elseif ($memenuhiMinKirim): ?>
+                                                <span class="badge bg-success">Gratis Ongkir s.d. 20 km ✓</span>
                                             <?php else: ?>
-                                                <span class="badge bg-warning text-dark">Ongkir dibayar sesuai jarak</span>
+                                                <span class="badge bg-warning text-dark">Tarif Normal Sesuai Jarak</span>
                                             <?php endif ?>
                                         </div>
                                     </div>
@@ -514,9 +593,9 @@ require_once __DIR__ . '/includes/header.php';
                                     <i class="fas fa-store fa-lg text-success mt-1"></i>
                                     <div>
                                         <div class="fw-700">Ambil Sendiri di Toko</div>
-                                        <div class="small text-muted">Ambil langsung di <?= TOKO_ALAMAT ?></div>
+                                        <div class="small text-muted">Ambil langsung di <?= bersihkan(TOKO_ALAMAT) ?></div>
                                         <div class="mt-2">
-                                            <span class="badge bg-success">Tanpa Minimal Order · Ongkir Rp 0</span>
+                                            <span class="badge bg-success">Ongkir Rp 0</span>
                                         </div>
                                     </div>
                                 </div>
@@ -524,23 +603,27 @@ require_once __DIR__ . '/includes/header.php';
                         </div>
                     </div>
 
-                    <?php if (!$memenuhiMinKirim): ?>
-                        <div class="alert alert-info small mt-3 mb-0">
-                            <i class="fas fa-info-circle me-1"></i>
-                            Layanan antar tetap tersedia dan ongkir dihitung berdasarkan jarak.
-                            Tambah belanja <strong><?= formatRupiah($kurangMinKirim) ?></strong> agar ongkir gratis, atau pilih <strong>Ambil Sendiri di Toko</strong>.
-                        </div>
-                    <?php else: ?>
+                    <?php if ($subtotal > $tier2Ongkir): ?>
                         <div class="alert alert-success small mt-3 mb-0">
                             <i class="fas fa-check-circle me-1"></i>
-                            Subtotal memenuhi ambang gratis ongkir <?= formatRupiah($minOrderKirim) ?> untuk layanan antar.
+                            Total belanja di atas <?= formatRupiah($tier2Ongkir) ?>: <strong>gratis ongkir s.d. 40 km</strong> (jarak &gt; 40 km dikenakan 50% tarif normal untuk kelebihan jarak).
+                        </div>
+                    <?php elseif ($memenuhiMinKirim): ?>
+                        <div class="alert alert-info small mt-3 mb-0">
+                            <i class="fas fa-check-circle me-1"></i>
+                            Anda mendapat <strong>gratis ongkir s.d. 20 km</strong>! Tambah belanja <strong><?= formatRupiah($kurangTier2) ?></strong> lagi untuk gratis ongkir s.d. 40 km.
+                        </div>
+                    <?php else: ?>
+                        <div class="alert alert-info small mt-3 mb-0">
+                            <i class="fas fa-info-circle me-1"></i>
+                            Total belanja di bawah <?= formatRupiah($minOrderKirim) ?> dikenakan tarif normal sesuai jarak. Tambah belanja <strong><?= formatRupiah($kurangTier1) ?></strong> untuk gratis ongkir s.d. 20 km, atau pilih <strong>Ambil Sendiri di Toko</strong>.
                         </div>
                     <?php endif ?>
                 </div>
 
                 <!-- 2. Data Penerima -->
                 <div class="checkout-section">
-                    <h5><i class="fas fa-user me-2"></i>Data Penerima <?= $isGuest ? '(Tanpa Akun)' : '' ?></h5>
+                    <h5><i class="fas fa-user me-2"></i>Data Penerima</h5>
                     <div class="row g-3">
                         <div class="col-md-6">
                             <label class="form-label">Nama Penerima *</label>
@@ -558,10 +641,13 @@ require_once __DIR__ . '/includes/header.php';
                             <div class="form-text">Digunakan untuk konfirmasi kurir &amp; melacak pesanan.</div>
                         </div>
                         <div class="col-12">
-                            <label class="form-label">Email <span class="text-muted small">(Opsional — untuk bukti pembayaran)</span></label>
+                            <label class="form-label">
+                                Email Konfirmasi <span class="text-muted small">(Untuk notifikasi pesanan otomatis)</span>
+                            </label>
                             <input type="email" name="email_penerima" class="form-control"
-                                   placeholder="email@contoh.com (boleh dikosongkan)"
+                                   placeholder="email@contoh.com"
                                    value="<?= $val('email_penerima', $pengguna['email'] ?? '') ?>">
+                            <div class="form-text">Pesan konfirmasi pesanan &amp; estimasi pengiriman dikirim otomatis ke email ini.</div>
                         </div>
                     </div>
                 </div>
@@ -654,19 +740,22 @@ require_once __DIR__ . '/includes/header.php';
                     <h5><i class="fas fa-store me-2"></i>Lokasi Pengambilan Barang</h5>
                     <div class="alert alert-light border mb-0">
                         <div class="fw-700"><?= APP_NAME ?></div>
-                        <div class="small text-muted mt-1"><i class="fas fa-map-marker-alt text-warning me-1"></i><?= TOKO_ALAMAT ?></div>
-                        <div class="small text-muted"><i class="fas fa-clock text-warning me-1"></i>Jam Operasional: Senin–Sabtu, 07.00–17.00 WIB</div>
+                        <div class="small text-muted mt-1"><i class="fas fa-map-marker-alt text-warning me-1"></i><?= bersihkan(TOKO_ALAMAT) ?> (Plus Code: <?= bersihkan(TOKO_PLUS_CODE) ?>)</div>
+                        <div class="small text-muted"><i class="fas fa-clock text-warning me-1"></i>Jam Operasional: <?= bersihkan(TOKO_JAM_BUKA) ?></div>
                         <div class="small text-success fw-600 mt-2"><i class="fas fa-check-circle me-1"></i>Tunjukkan Kode Pesanan kepada petugas kasir/gudang saat mengambil barang.</div>
                     </div>
                 </div>
 
                 <!-- 4. Metode Pembayaran -->
                 <div class="checkout-section">
-                    <h5><i class="fas fa-credit-card me-2"></i>Metode Pembayaran</h5>
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h5 class="mb-0"><i class="fas fa-credit-card me-2"></i>Metode Pembayaran</h5>
+                        <span class="badge bg-info text-dark">Non-Tunai</span>
+                    </div>
                     <div class="row g-3">
                         <div class="col-md-6">
-                            <div class="metode-bayar-item" onclick="pilihMetode('midtrans', this)">
-                                <input type="radio" name="metode_bayar" value="midtrans" id="midtrans" class="d-none">
+                            <div class="metode-bayar-item <?= $metodeBayarDefault === 'midtrans' ? 'selected' : '' ?>" onclick="pilihMetode('midtrans', this)">
+                                <input type="radio" name="metode_bayar" value="midtrans" id="midtrans" class="d-none" <?= $metodeBayarDefault === 'midtrans' ? 'checked' : '' ?>>
                                 <div class="d-flex align-items-center gap-3">
                                     <div class="metode-icon"><i class="fas fa-mobile-alt"></i></div>
                                     <div>
@@ -677,20 +766,91 @@ require_once __DIR__ . '/includes/header.php';
                             </div>
                         </div>
                         <div class="col-md-6">
-                            <div class="metode-bayar-item" onclick="pilihMetode('transfer', this)">
-                                <input type="radio" name="metode_bayar" value="transfer" id="transfer" class="d-none">
+                            <div class="metode-bayar-item <?= $metodeBayarDefault === 'transfer' ? 'selected' : '' ?>" onclick="pilihMetode('transfer', this)">
+                                <input type="radio" name="metode_bayar" value="transfer" id="transfer" class="d-none" <?= $metodeBayarDefault === 'transfer' ? 'checked' : '' ?>>
                                 <div class="d-flex align-items-center gap-3">
                                     <div class="metode-icon"><i class="fas fa-university"></i></div>
                                     <div>
                                         <div class="fw-700">Transfer Bank</div>
-                                        <div class="text-muted small">BCA · Mandiri · BNI · BRI</div>
+                                        <div class="text-muted small">
+                                            <?php if (!empty($daftarBankAktif)): ?>
+                                                <?= bersihkan(implode(' · ', array_unique(array_column($daftarBankAktif, 'nama_bank')))) ?>
+                                            <?php else: ?>
+                                                Belum ada rekening aktif
+                                            <?php endif ?>
+                                        </div>
                                     </div>
                                 </div>
                                 <div class="mt-2 small text-muted">
-                                    Rek. <?= TRANSFER_BANK ?> · <?= TRANSFER_NO_REK ?>
+                                    <?= !empty($daftarBankAktif) ? 'Pilih bank tujuan transfer di bawah' : 'Sementara tidak tersedia' ?>
                                 </div>
                             </div>
                         </div>
+                    </div>
+
+                    <!-- Sub-pilihan Rekening Bank Transfer (Muncul saat Transfer Bank dipilih) -->
+                    <div id="boxPilihBankTransfer" class="mt-3 pt-3 border-top <?= $metodeBayarDefault === 'transfer' ? '' : 'd-none' ?>">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <span class="fw-700 small text-dark"><i class="fas fa-landmark me-1 text-warning"></i>Pilih Rekening Bank Tujuan Transfer</span>
+                            <span class="badge bg-warning text-dark">Wajib Dipilih</span>
+                        </div>
+                        <?php if (empty($daftarBankAktif)): ?>
+                            <div class="alert alert-warning small mb-0">
+                                <i class="fas fa-exclamation-triangle me-1"></i>
+                                Belum ada rekening bank aktif yang tersedia saat ini. Silakan pilih <strong>Bayar Online</strong> atau hubungi admin toko.
+                            </div>
+                        <?php else: ?>
+                            <div class="row g-2" id="daftarBankCards">
+                                <?php foreach ($daftarBankAktif as $bk):
+                                    $isBankSelected = ($bankDefaultId === (int)$bk['id']);
+                                ?>
+                                <div class="col-md-6">
+                                    <div class="bank-opsi-card border rounded-3 p-3 h-100 <?= $isBankSelected ? 'border-warning bg-warning-subtle' : 'bg-light' ?>"
+                                         style="cursor:pointer;transition:.2s"
+                                         onclick="pilihBankTransfer(this)"
+                                         data-bank-id="<?= (int)$bk['id'] ?>"
+                                         data-bank-nama="<?= bersihkan($bk['nama_bank']) ?>"
+                                         data-bank-norek="<?= bersihkan($bk['nomor_rekening']) ?>"
+                                         data-bank-an="<?= bersihkan($bk['atas_nama']) ?>">
+                                        <div class="d-flex align-items-center justify-content-between gap-2">
+                                            <label class="d-flex align-items-center gap-2 mb-0 fw-700 text-dark" style="cursor:pointer">
+                                                <input type="radio"
+                                                       name="rekening_bank_id"
+                                                       value="<?= (int)$bk['id'] ?>"
+                                                       class="form-check-input js-bank-radio mt-0"
+                                                       <?= $isBankSelected ? 'checked' : '' ?>>
+                                                <span><?= bersihkan($bk['nama_bank']) ?></span>
+                                            </label>
+                                            <span class="badge bg-white text-dark border font-monospace"><?= bersihkan($bk['nomor_rekening']) ?></span>
+                                        </div>
+                                        <div class="small text-muted mt-1">a.n. <?= bersihkan($bk['atas_nama'] ?: APP_NAME) ?></div>
+                                    </div>
+                                </div>
+                                <?php endforeach ?>
+                            </div>
+
+                            <!-- Detail Rekening Terpilih & Total Bayar + Tombol Salin -->
+                            <div id="detailBankTerpilih" class="mt-3 p-3 rounded-3 border border-warning bg-light d-none">
+                                <div class="row g-2 align-items-center">
+                                    <div class="col-sm-7">
+                                        <div class="small text-muted">Rekening Tujuan Transfer</div>
+                                        <div class="fw-800 text-dark fs-6" id="prevBankNama">-</div>
+                                        <div class="d-flex align-items-center gap-2 mt-1 flex-wrap">
+                                            <span class="font-monospace fw-800 fs-5 text-dark" id="prevBankNorek">-</span>
+                                            <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" onclick="salinRekeningCheckout()">
+                                                <i class="fas fa-copy me-1"></i>Salin
+                                            </button>
+                                        </div>
+                                        <div class="small text-muted mt-1">Atas Nama: <strong class="text-dark" id="prevBankAn">-</strong></div>
+                                    </div>
+                                    <div class="col-sm-5 text-sm-end border-top pt-2 pt-sm-0 border-sm-0">
+                                        <div class="small text-muted">Total yang Harus Dibayar</div>
+                                        <div class="fw-800 fs-5 text-warning" id="total-bank-summary"><?= formatRupiah($subtotal) ?></div>
+                                        <div class="small text-muted">(termasuk ongkir saat ini)</div>
+                                    </div>
+                                </div>
+                            </div>
+                        <?php endif ?>
                     </div>
                 </div>
 
@@ -715,7 +875,8 @@ require_once __DIR__ . '/includes/header.php';
                     <?php foreach ($items as $i): ?>
                         <div class="d-flex justify-content-between align-items-start mb-2 small">
                             <div class="d-flex gap-2 align-items-center flex-grow-1">
-                                <img src="<?= $i['gambar_utama'] ? UPLOAD_URL . $i['gambar_utama'] : 'https://via.placeholder.com/40' ?>"
+                                <img src="<?= urlGambar($i['gambar_utama']) ?>"
+                                     alt="<?= bersihkan($i['nama']) ?>"
                                      style="width:40px;height:40px;object-fit:cover;border-radius:6px">
                                 <div>
                                     <div class="fw-600" style="font-size:12px"><?= bersihkan($i['nama']) ?></div>
@@ -751,7 +912,7 @@ require_once __DIR__ . '/includes/header.php';
                         <i class="fas fa-lock me-2"></i>Buat Pesanan Sekarang
                     </button>
                     <p class="text-center text-muted mt-2 mb-0" style="font-size:11px">
-                        <i class="fas fa-shield-alt me-1"></i>Transaksi Anda aman · Bisa langsung pesan tanpa login
+                        <i class="fas fa-shield-alt me-1"></i>Transaksi Anda aman &amp; terenkripsi
                     </p>
                 </div>
             </div>
@@ -768,7 +929,8 @@ const TOKO_LAT         = <?= TOKO_LAT ?>;
 const TOKO_LNG         = <?= TOKO_LNG ?>;
 const ONGKIR_PER_KM    = <?= (float)$ongkirCfg['per_km'] ?>;
 const ONGKIR_MINIMUM   = <?= (float)$ongkirCfg['minimum'] ?>;
-const MIN_ORDER_KIRIM  = <?= (float)$minOrderKirim ?>;
+const TIER1_ONGKIR     = <?= (float)$ongkirCfg['tier1'] ?>;
+const TIER2_ONGKIR     = <?= (float)$ongkirCfg['tier2'] ?>;
 const SUBTOTAL         = <?= (float)$subtotal ?>;
 const TOKO_ALAMAT_STR  = <?= json_encode(TOKO_ALAMAT) ?>;
 
@@ -777,38 +939,53 @@ let ongkirTerakhir        = 0;
 let jarakTerakhir         = 0;
 
 const fmtRp = n => 'Rp ' + Math.round(n).toLocaleString('id-ID');
-const hitungOngkirJs = km => SUBTOTAL >= MIN_ORDER_KIRIM ? 0 : Math.max(Math.round(km * ONGKIR_PER_KM), ONGKIR_MINIMUM);
+const tarifNormalJs = km => Math.max(Math.round(Math.max(0, km) * ONGKIR_PER_KM), ONGKIR_MINIMUM);
+const hitungOngkirJs = km => {
+    const d = Math.max(0, km);
+    if (SUBTOTAL < TIER1_ONGKIR) return tarifNormalJs(d);
+    if (SUBTOTAL <= TIER2_ONGKIR) return d <= 20 ? 0 : Math.round(0.5 * tarifNormalJs(d - 20));
+    return d <= 40 ? 0 : Math.round(0.5 * tarifNormalJs(d - 40));
+};
 
 function pilihPengiriman(metode) {
     metodePengirimanAktif = metode;
-    document.getElementById('radioKirim').checked = (metode === 'kirim');
-    document.getElementById('radioAmbil').checked = (metode === 'ambil');
-    document.getElementById('card-kirim').classList.toggle('selected', metode === 'kirim');
-    document.getElementById('card-ambil').classList.toggle('selected', metode === 'ambil');
+
+    const radioKirim = document.getElementById('radioKirim');
+    const radioAmbil = document.getElementById('radioAmbil');
+    const cardKirim  = document.getElementById('card-kirim');
+    const cardAmbil  = document.getElementById('card-ambil');
+    if (radioKirim) radioKirim.checked = (metode === 'kirim');
+    if (radioAmbil) radioAmbil.checked = (metode === 'ambil');
+    if (cardKirim)  cardKirim.classList.toggle('selected', metode === 'kirim');
+    if (cardAmbil)  cardAmbil.classList.toggle('selected', metode === 'ambil');
 
     const blokAlamat = document.getElementById('blok-alamat-kirim');
     const blokAmbil  = document.getElementById('blok-ambil-toko');
 
-    if (metode === 'ambil') {
+    if (metode === 'ambil' && blokAmbil) {
         blokAlamat.classList.add('d-none');
         blokAmbil.classList.remove('d-none');
         document.getElementById('hidOngkir').value = '0';
         document.getElementById('hidJarak').value  = '0';
         document.getElementById('ongkir-summary').innerHTML = '<span class="badge bg-success">GRATIS (Ambil di Toko)</span>';
         document.getElementById('total-summary').textContent = fmtRp(SUBTOTAL);
+        updateTotalBankPreview(0);
     } else {
         blokAlamat.classList.remove('d-none');
-        blokAmbil.classList.add('d-none');
+        if (blokAmbil) blokAmbil.classList.add('d-none');
         setTimeout(() => map.invalidateSize(), 150);
-        ongkirTerakhir = hitungOngkirJs(jarakTerakhir);
-        document.getElementById('hidOngkir').value = Math.round(ongkirTerakhir);
-        document.getElementById('hidJarak').value  = jarakTerakhir.toFixed(2);
         if (jarakTerakhir > 0) {
+            ongkirTerakhir = hitungOngkirJs(jarakTerakhir);
+            document.getElementById('hidOngkir').value = Math.round(ongkirTerakhir);
+            document.getElementById('hidJarak').value  = jarakTerakhir.toFixed(2);
             document.getElementById('ongkir-summary').textContent = ongkirTerakhir === 0 ? 'GRATIS 🎉' : fmtRp(ongkirTerakhir);
             document.getElementById('total-summary').textContent  = fmtRp(SUBTOTAL + ongkirTerakhir);
+            updateTotalBankPreview(ongkirTerakhir);
         } else {
-            document.getElementById('ongkir-summary').textContent = ongkirTerakhir === 0 ? 'GRATIS 🎉' : fmtRp(ongkirTerakhir);
-            document.getElementById('total-summary').textContent  = fmtRp(SUBTOTAL + ongkirTerakhir);
+            document.getElementById('hidOngkir').value = '0';
+            document.getElementById('ongkir-summary').innerHTML = '<span class="text-muted small">Pilih lokasi</span>';
+            document.getElementById('total-summary').textContent = fmtRp(SUBTOTAL);
+            updateTotalBankPreview(0);
         }
     }
 }
@@ -830,7 +1007,7 @@ const mkToko = L.divIcon({
 });
 L.marker([TOKO_LAT, TOKO_LNG], { icon: mkToko })
  .addTo(map)
- .bindPopup(`<b>🏪 TB Agung Jaya</b><br><small>${TOKO_ALAMAT_STR}</small>`);
+ .bindPopup(`<b>🏪 TB. Agung Jaya</b><br><small>${TOKO_ALAMAT_STR}</small>`);
 
 const mkTujuan = L.divIcon({
     className: '',
@@ -921,6 +1098,7 @@ function tampilHasil(km, durStr, ongkir) {
     if (metodePengirimanAktif === 'kirim') {
         document.getElementById('ongkir-summary').textContent = ongkir === 0 ? 'GRATIS 🎉' : fmtRp(ongkir);
         document.getElementById('total-summary').textContent  = fmtRp(SUBTOTAL + ongkir);
+        updateTotalBankPreview(ongkir);
     }
 }
 
@@ -1023,10 +1201,76 @@ function gunakanLokasiku() {
     );
 }
 
+function updateTotalBankPreview(ongkirNom) {
+    const elBankTotal = document.getElementById('total-bank-summary');
+    if (elBankTotal) {
+        const nom = Number.isFinite(Number(ongkirNom)) ? Number(ongkirNom) : 0;
+        elBankTotal.textContent = fmtRp(SUBTOTAL + nom);
+    }
+}
+
+function pilihBankTransfer(cardEl) {
+    if (!cardEl) return;
+    document.querySelectorAll('.bank-opsi-card').forEach(c => {
+        c.classList.remove('border-warning', 'bg-warning-subtle');
+        c.classList.add('bg-light');
+    });
+    cardEl.classList.remove('bg-light');
+    cardEl.classList.add('border-warning', 'bg-warning-subtle');
+
+    const radio = cardEl.querySelector('.js-bank-radio');
+    if (radio) radio.checked = true;
+
+    const det = document.getElementById('detailBankTerpilih');
+    if (det) {
+        document.getElementById('prevBankNama').textContent  = cardEl.dataset.bankNama || '-';
+        document.getElementById('prevBankNorek').textContent = cardEl.dataset.bankNorek || '-';
+        document.getElementById('prevBankAn').textContent    = cardEl.dataset.bankAn || '-';
+        const curOngkir = metodePengirimanAktif === 'kirim' ? Number(document.getElementById('hidOngkir').value || 0) : 0;
+        updateTotalBankPreview(curOngkir);
+        det.classList.remove('d-none');
+    }
+}
+
+function salinRekeningCheckout() {
+    const el = document.getElementById('prevBankNorek');
+    const norek = (el ? el.textContent : '').trim();
+    if (!norek || norek === '-') return;
+    const notifOk = () => Swal.fire({icon:'success', title:'Disalin!', text:'Nomor rekening ' + norek + ' berhasil disalin.', timer:1500, showConfirmButton:false});
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(norek).then(notifOk).catch(() => fallbackCopyEl(el, notifOk));
+    } else {
+        fallbackCopyEl(el, notifOk);
+    }
+}
+
+function fallbackCopyEl(el, onDone) {
+    if (!el) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    try { document.execCommand('copy'); } catch (e) {}
+    sel.removeAllRanges();
+    if (typeof onDone === 'function') onDone();
+}
+
 function pilihMetode(val, el) {
     document.querySelectorAll('.metode-bayar-item').forEach(e => e.classList.remove('selected'));
     el.classList.add('selected');
     document.getElementById(val).checked = true;
+
+    const boxBank = document.getElementById('boxPilihBankTransfer');
+    if (boxBank) {
+        boxBank.classList.toggle('d-none', val !== 'transfer');
+    }
+}
+
+// Init jika ada bank terpilih dari input sebelumnya
+const checkedBankInit = document.querySelector('.js-bank-radio:checked');
+if (checkedBankInit) {
+    pilihBankTransfer(checkedBankInit.closest('.bank-opsi-card'));
 }
 
 // Init tampilan sesuai pilihan default
@@ -1048,7 +1292,8 @@ document.getElementById('formCheckout').addEventListener('submit', function(e) {
         }
     }
 
-    if (!document.querySelector('input[name="metode_bayar"]:checked')) {
+    const metodeChecked = document.querySelector('input[name="metode_bayar"]:checked');
+    if (!metodeChecked) {
         e.preventDefault();
         Swal.fire({
             icon: 'warning',
@@ -1056,6 +1301,25 @@ document.getElementById('formCheckout').addEventListener('submit', function(e) {
             confirmButtonColor: '#f59e0b',
         });
         return;
+    }
+
+    if (metodeChecked.value === 'transfer') {
+        const bankChecked = document.querySelector('input[name="rekening_bank_id"]:checked');
+        if (!bankChecked) {
+            e.preventDefault();
+            const boxBank = document.getElementById('boxPilihBankTransfer');
+            if (boxBank) {
+                boxBank.classList.remove('d-none');
+                boxBank.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            Swal.fire({
+                icon: 'warning',
+                title: 'Pilih Rekening Bank',
+                text: 'Silakan pilih bank tujuan transfer terlebih dahulu sebelum membuat pesanan.',
+                confirmButtonColor: '#f59e0b',
+            });
+            return;
+        }
     }
 
     const btn = document.getElementById('btnCheckout');

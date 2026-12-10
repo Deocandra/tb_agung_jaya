@@ -8,54 +8,58 @@ $uid     = $isLogin ? (int)$_SESSION['pengguna_id'] : 0;
 $csrf    = generateCSRF();
 $lacakError = '';
 
-// ---- Lacak Pesanan Tanpa Login (Kode Pesanan + Telepon) ----
+// ---- Lacak Pesanan Berdasarkan Kode Pesanan + Nomor HP ----
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lacak_pesanan'])) {
     $kodeCari = strtoupper(trim($_POST['kode_pesanan'] ?? ''));
     $telpCari = preg_replace('/\D/', '', trim($_POST['telepon_penerima'] ?? ''));
 
     if ($kodeCari === '' || $telpCari === '') {
-        $lacakError = 'Masukkan Kode Pesanan dan Nomor Telepon Penerima.';
+        $lacakError = 'Masukkan Kode Pesanan dan Nomor HP Penerima.';
     } else {
-        $stCari = $db->prepare('SELECT id, guest_token, telepon_penerima FROM pesanan WHERE kode_pesanan = ? LIMIT 1');
-        $stCari->execute([$kodeCari]);
-        $found = $stCari->fetch();
+        try {
+            $stCari = $db->prepare('SELECT id, kode_pesanan, telepon_penerima FROM pesanan WHERE kode_pesanan = ? LIMIT 1');
+            $stCari->execute([$kodeCari]);
+            $found = $stCari->fetch();
 
-        $telpDb = $found ? preg_replace('/\D/', '', (string)$found['telepon_penerima']) : '';
-        if ($found && $telpDb !== '' && ($telpDb === $telpCari || str_ends_with($telpDb, $telpCari) || str_ends_with($telpCari, $telpDb))) {
-            $tok = !empty($found['guest_token']) ? $found['guest_token'] : hash('sha256', (string)$found['id'] . DB_NAME);
-            simpanAksesPesananGuest((int)$found['id'], $tok);
-            redirectDenganPesan(APP_URL . '/pesanan.php?kode=' . urlencode($kodeCari), 'sukses', 'Pesanan ' . $kodeCari . ' ditemukan!');
-        } else {
-            $lacakError = 'Pesanan tidak ditemukan atau nomor telepon tidak cocok.';
+            $telpDb = $found ? preg_replace('/\D/', '', (string)$found['telepon_penerima']) : '';
+            if ($found && $telpDb !== '' && ($telpDb === $telpCari || str_ends_with($telpDb, $telpCari) || str_ends_with($telpCari, $telpDb))) {
+                simpanAksesLacakPesanan((int)$found['id']);
+                redirectDenganPesan(APP_URL . '/pesanan.php?kode=' . urlencode($kodeCari), 'sukses', 'Pesanan ' . $kodeCari . ' ditemukan!');
+            } else {
+                $lacakError = 'Pesanan tidak ditemukan atau nomor HP penerima tidak cocok. Silakan periksa kembali kode pesanan dan nomor HP Anda.';
+            }
+        } catch (Throwable $e) {
+            error_log('[Lacak Pesanan Error] ' . $e->getMessage());
+            $lacakError = 'Maaf, terjadi kendala saat mencari pesanan. Silakan coba beberapa saat lagi.';
         }
     }
 }
 
-// ---- Konfirmasi Pesanan Diterima (customer / tamu) ----
+// ---- Konfirmasi Pesanan Diterima (pelanggan yang login) ----
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['konfirmasi_terima'])) {
-    if (!validasiCSRF($_POST['csrf_token'] ?? '')) {
+    if (!cekLogin()) {
+        redirectDenganPesan(APP_URL . '/auth/login.php?next=pesanan.php', 'error', 'Silakan login untuk mengonfirmasi penerimaan pesanan.');
+    } elseif (!validasiCSRF($_POST['csrf_token'] ?? '')) {
         $_SESSION['flash'] = ['tipe'=>'error','pesan'=>'Token tidak valid, coba refresh.'];
     } else {
         $pesId = (int)$_POST['pesanan_id'];
-        $cek = $db->prepare("SELECT * FROM pesanan WHERE id=? AND status_pesanan='dikirim'");
-        $cek->execute([$pesId]);
+        $cek = $db->prepare("SELECT * FROM pesanan WHERE id=? AND pengguna_id=? AND status_pesanan='dikirim'");
+        $cek->execute([$pesId, $uid]);
         $pesKonfirm = $cek->fetch();
 
-        if ($pesKonfirm && bolehAksesPesanan($pesKonfirm)) {
+        if ($pesKonfirm) {
             $db->prepare("UPDATE pesanan SET status_pesanan='selesai', received_at=NOW(), completed_at=NOW(), tanggal_selesai=NOW() WHERE id=?")
                ->execute([$pesId]);
 
-            if (!empty($pesKonfirm['pengguna_id'])) {
-                $db->prepare('INSERT INTO notifikasi (pengguna_id, judul, isi, tipe, referensi, url) VALUES (?,?,?,?,?,?)')
-                   ->execute([
-                       $pesKonfirm['pengguna_id'],
-                       'Pesanan Diterima ✅ — ' . $pesKonfirm['kode_pesanan'],
-                       'Anda telah mengkonfirmasi penerimaan pesanan ' . $pesKonfirm['kode_pesanan'] . '. Terima kasih sudah berbelanja di TB Agung Jaya!',
-                       'pesanan',
-                       $pesKonfirm['kode_pesanan'],
-                       APP_URL . '/pesanan.php'
-                   ]);
-            }
+            $db->prepare('INSERT INTO notifikasi (pengguna_id, judul, isi, tipe, referensi, url) VALUES (?,?,?,?,?,?)')
+               ->execute([
+                   $pesKonfirm['pengguna_id'],
+                   'Pesanan Diterima ✅ — ' . $pesKonfirm['kode_pesanan'],
+                   'Anda telah mengkonfirmasi penerimaan pesanan ' . $pesKonfirm['kode_pesanan'] . '. Terima kasih sudah berbelanja di TB. Agung Jaya!',
+                   'pesanan',
+                   $pesKonfirm['kode_pesanan'],
+                   APP_URL . '/pesanan.php'
+               ]);
 
             $_SESSION['flash'] = ['tipe'=>'sukses','pesan'=>'Pesanan berhasil dikonfirmasi diterima. Terima kasih!'];
         } else {
@@ -78,10 +82,10 @@ if ($isLogin) {
     $stmt->execute($prm);
     $pesananList = $stmt->fetchAll();
 } else {
-    $guestIds = array_keys($_SESSION['guest_orders'] ?? []);
-    if (!empty($guestIds)) {
-        $ph   = implode(',', array_fill(0, count($guestIds), '?'));
-        $prm  = array_map('intval', $guestIds);
+    $trackedIds = array_keys($_SESSION['tracked_orders'] ?? []);
+    if (!empty($trackedIds)) {
+        $ph   = implode(',', array_fill(0, count($trackedIds), '?'));
+        $prm  = array_map('intval', $trackedIds);
         $cond = "WHERE p.id IN ($ph)";
         if ($filterStatus) { $cond .= ' AND p.status_pesanan = ?'; $prm[] = $filterStatus; }
         $stmt = $db->prepare("SELECT p.* FROM pesanan p $cond ORDER BY p.created_at DESC");
@@ -89,6 +93,8 @@ if ($isLogin) {
         $pesananList = $stmt->fetchAll();
     }
 }
+
+$statusJamToko = tokoSedangBuka();
 
 $pageTitle = 'Riwayat Pesanan';
 require_once __DIR__ . '/includes/header.php';
@@ -119,12 +125,28 @@ function getActiveStep(array $p): int {
     <!-- Flash message -->
     <?= tampilkanFlash() ?>
 
-    <?php if (!$isLogin): ?>
-    <!-- Form Lacak Pesanan Tanpa Login -->
+    <?php if (isset($_GET['bayar']) || isset($_GET['bayar_konfirmasi'])): ?>
+    <div class="alert alert-info border-0 shadow-sm mb-4" style="border-left:4px solid #0284c7 !important">
+        <div class="d-flex align-items-start gap-2">
+            <i class="fas fa-clock fa-lg text-primary mt-1"></i>
+            <div>
+                <div class="fw-700 text-dark">Pembayaran Sedang Dikonfirmasi</div>
+                <div class="small text-dark">Mohon tunggu sekitar <strong>5 menit</strong> untuk konfirmasi dari toko beserta estimasi waktu pengiriman barang.</div>
+                <?php if (!$statusJamToko['buka']): ?>
+                    <div class="mt-2 p-2 rounded bg-warning-subtle text-dark small border border-warning">
+                        <i class="fas fa-store-slash me-1"></i><?= bersihkan($statusJamToko['pesan_tutup']) ?>
+                    </div>
+                <?php endif ?>
+            </div>
+        </div>
+    </div>
+    <?php endif ?>
+
+    <!-- Form Lacak Pesanan -->
     <div class="card border-0 shadow-sm mb-4">
         <div class="card-body">
-            <h6 class="fw-700 mb-2"><i class="fas fa-search-location text-warning me-2"></i>Lacak Pesanan Tanpa Login</h6>
-            <p class="text-muted small mb-3">Masukkan <strong>Kode Pesanan</strong> dan <strong>Nomor Telepon Penerima</strong> yang digunakan saat checkout.</p>
+            <h6 class="fw-700 mb-2"><i class="fas fa-search-location text-warning me-2"></i>Lacak Status Pesanan</h6>
+            <p class="text-muted small mb-3">Masukkan <strong>Kode Pesanan</strong> dan <strong>Nomor HP Penerima</strong> untuk memantau status dan estimasi pengiriman.</p>
             <?php if ($lacakError): ?>
                 <div class="alert alert-danger py-2 small"><?= bersihkan($lacakError) ?></div>
             <?php endif ?>
@@ -132,11 +154,11 @@ function getActiveStep(array $p): int {
                 <input type="hidden" name="lacak_pesanan" value="1">
                 <div class="col-md-5">
                     <label class="form-label small fw-600">Kode Pesanan</label>
-                    <input type="text" name="kode_pesanan" class="form-control" placeholder="Contoh: INV-20261204-0001"
+                    <input type="text" name="kode_pesanan" class="form-control" placeholder="Contoh: INV-20261208-0001"
                            value="<?= bersihkan($_GET['kode'] ?? ($_POST['kode_pesanan'] ?? '')) ?>" required>
                 </div>
                 <div class="col-md-5">
-                    <label class="form-label small fw-600">Nomor Telepon Penerima</label>
+                    <label class="form-label small fw-600">Nomor HP Penerima</label>
                     <input type="tel" name="telepon_penerima" class="form-control" placeholder="Contoh: 081234567890"
                            value="<?= bersihkan($_POST['telepon_penerima'] ?? '') ?>" required>
                 </div>
@@ -148,7 +170,6 @@ function getActiveStep(array $p): int {
             </form>
         </div>
     </div>
-    <?php endif ?>
 
     <!-- Filter tab status -->
     <div class="d-flex gap-2 flex-wrap mb-4">
@@ -184,13 +205,23 @@ function getActiveStep(array $p): int {
             $iStmt->execute([$p['id']]);
             $dpItems = $iStmt->fetchAll();
             $totalQtyPes = array_sum(array_map(fn($d) => (int)$d['jumlah'], $dpItems));
-            $estPes = $p['estimasi_kirim'] ?? '';
-            $tokPes = !empty($p['guest_token']) ? '&token=' . urlencode($p['guest_token']) : '';
+            $estPes      = trim((string)($p['estimasi_kirim'] ?? ''));
+            $estTgl      = $p['estimasi_tanggal_kirim'] ?? null;
+            $estJam      = trim((string)($p['estimasi_jam_kirim'] ?? ''));
+            $estCat      = trim((string)($p['catatan_estimasi'] ?? ''));
+            if ($estPes === '' && ($estTgl || $estJam !== '')) {
+                $estPes = trim(($estTgl ? formatTanggal($estTgl) : '') . ($estJam !== '' ? ' · ' . $estJam : ''));
+            }
 
             // Cek refund
             $rfStmt = $db->prepare('SELECT * FROM refund WHERE pesanan_id = ?');
             $rfStmt->execute([$p['id']]);
             $refundInfo = $rfStmt->fetch();
+
+            // Cek retur
+            $rtStmt = $db->prepare('SELECT id, kode_retur, status, barang_diterima_toko FROM retur WHERE pesanan_id = ? ORDER BY created_at DESC LIMIT 1');
+            $rtStmt->execute([$p['id']]);
+            $returInfo = $rtStmt->fetch();
         ?>
         <div class="pesanan-card" id="pesanan-<?= $p['id'] ?>">
             <!-- Header kartu -->
@@ -245,8 +276,8 @@ function getActiveStep(array $p): int {
                 <?php endforeach ?>
             </div>
 
-            <!-- Tombol Konfirmasi Terima (hanya jika dikirim) -->
-            <?php if ($isDikirim): ?>
+            <!-- Tombol Konfirmasi Terima (hanya jika dikirim & login pemilik pesanan) -->
+            <?php if ($isDikirim && $isLogin && (int)$p['pengguna_id'] === $uid): ?>
             <div class="alert alert-info d-flex align-items-center gap-3 py-2 mb-3" style="border-left:4px solid #3b82f6">
                 <i class="fas fa-truck-loading fa-lg text-primary"></i>
                 <div class="flex-grow-1">
@@ -256,6 +287,17 @@ function getActiveStep(array $p): int {
                 <button class="btn btn-success btn-sm fw-700 flex-shrink-0" onclick="konfirmasiTerima(<?= $p['id'] ?>, '<?= bersihkan($p['kode_pesanan']) ?>')">
                     <i class="fas fa-check-circle me-1"></i>Pesanan Diterima
                 </button>
+            </div>
+            <?php endif ?>
+
+            <!-- Info Menunggu Konfirmasi Pembayaran 5 Menit -->
+            <?php if ($p['status_bayar'] === 'pending' && !empty($p['bukti_transfer']) && !$isBatal): ?>
+            <div class="alert alert-info py-2 px-3 small mb-3">
+                <i class="fas fa-hourglass-half me-1 text-primary"></i>
+                Bukti pembayaran sudah diterima. <strong>Mohon tunggu sekitar 5 menit</strong> untuk konfirmasi dari toko beserta estimasi waktu pengiriman barang.
+                <?php if (!$statusJamToko['buka']): ?>
+                    <div class="mt-1 text-dark"><strong>Catatan Jam Operasional:</strong> <?= bersihkan($statusJamToko['pesan_tutup']) ?></div>
+                <?php endif ?>
             </div>
             <?php endif ?>
 
@@ -333,10 +375,21 @@ function getActiveStep(array $p): int {
                     <span class="fw-700 text-warning"><?= formatRupiah($p['total']) ?></span>
                     <span class="text-muted small ms-1">(ongkir <?= formatRupiah($p['ongkos_kirim']) ?>)</span>
                 </div>
-                <div class="d-flex gap-2">
+                <div class="d-flex gap-2 flex-wrap">
                     <?php if ($p['status_bayar']==='pending' && $p['status_pesanan']!=='dibatalkan'): ?>
-                        <a href="pembayaran.php?id=<?= $p['id'] . $tokPes ?>" class="btn btn-warning btn-sm">
-                            <i class="fas fa-credit-card me-1"></i>Bayar
+                        <?php if ($isLogin && (int)$p['pengguna_id'] === $uid): ?>
+                            <a href="pembayaran.php?id=<?= $p['id'] ?>" class="btn btn-warning btn-sm">
+                                <i class="fas fa-credit-card me-1"></i>Bayar
+                            </a>
+                        <?php else: ?>
+                            <a href="auth/login.php?next=<?= urlencode('pembayaran.php?id=' . $p['id']) ?>" class="btn btn-warning btn-sm">
+                                <i class="fas fa-sign-in-alt me-1"></i>Login untuk Bayar
+                            </a>
+                        <?php endif ?>
+                    <?php endif ?>
+                    <?php if ($isLogin && (int)$p['pengguna_id'] === $uid && in_array($p['status_pesanan'], ['dikirim', 'selesai'], true)): ?>
+                        <a href="retur.php?pesanan_id=<?= $p['id'] ?>" class="btn btn-outline-danger btn-sm">
+                            <i class="fas fa-undo-alt me-1"></i><?= $returInfo ? 'Status Retur (' . bersihkan($returInfo['status']) . ')' : 'Ajukan Pengembalian' ?>
                         </a>
                     <?php endif ?>
                     <button class="btn btn-outline-secondary btn-sm" type="button"
@@ -363,8 +416,25 @@ function getActiveStep(array $p): int {
                             <div class="d-flex justify-content-between"><span>Ongkos Kirim</span><span><?= $p['ongkos_kirim'] > 0 ? formatRupiah($p['ongkos_kirim']) : 'GRATIS' ?></span></div>
                             <div class="d-flex justify-content-between fw-700 border-top pt-1 mt-1"><span>Total</span><span class="text-warning"><?= formatRupiah($p['total']) ?></span></div>
                             <div class="mt-1 text-muted">Metode: <?= $p['metode_bayar']==='midtrans' ? 'Bayar Online (Midtrans)' : 'Transfer Bank' ?></div>
+                            <?php if ($p['metode_bayar'] === 'transfer' && !empty($p['bank_tujuan'])): ?>
+                                <div class="mt-1 text-dark">
+                                    Bank Tujuan: <strong><?= bersihkan($p['bank_tujuan']) ?></strong> · <span class="font-monospace"><?= bersihkan($p['rekening_tujuan'] ?? '') ?></span>
+                                    <?php if (!empty($p['atas_nama_tujuan'])): ?>
+                                        (a.n. <?= bersihkan($p['atas_nama_tujuan']) ?>)
+                                    <?php endif ?>
+                                </div>
+                            <?php endif ?>
+                            <?php if ($estPes !== '' || $estCat !== ''): ?>
+                                <div class="mt-2 p-2 rounded bg-white border">
+                                    <div class="fw-600 text-primary"><i class="fas fa-clock me-1"></i>Estimasi Pengiriman</div>
+                                    <?php if ($estTgl): ?><div>Tanggal: <strong><?= formatTanggal($estTgl) ?></strong></div><?php endif ?>
+                                    <?php if ($estJam !== ''): ?><div>Perkiraan Jam: <strong><?= bersihkan($estJam) ?></strong></div><?php endif ?>
+                                    <?php if (!$estTgl && $estJam === '' && $estPes !== ''): ?><div>Jadwal: <strong><?= bersihkan($estPes) ?></strong></div><?php endif ?>
+                                    <?php if ($estCat !== ''): ?><div class="text-muted mt-1">Catatan: <?= bersihkan($estCat) ?></div><?php endif ?>
+                                </div>
+                            <?php endif ?>
                             <?php if (!empty($p['bukti_transfer'])): ?>
-                                <div class="mt-1"><span class="text-muted">Bukti Pembayaran: </span><a href="<?= UPLOAD_URL . $p['bukti_transfer'] ?>" target="_blank" class="fw-600 text-warning"><i class="fas fa-receipt me-1"></i>Lihat Bukti</a></div>
+                                <div class="mt-1"><span class="text-muted">Bukti Pembayaran: </span><a href="<?= urlGambar($p['bukti_transfer']) ?>" target="_blank" class="fw-600 text-warning"><i class="fas fa-receipt me-1"></i>Lihat Bukti</a></div>
                             <?php endif; ?>
                             <?php if ($isSelesai && !empty($p['completed_at'])): ?>
                                 <div class="mt-1 text-success fw-600"><i class="fas fa-check-circle me-1"></i>Selesai: <?= formatTanggal($p['completed_at'], true) ?></div>

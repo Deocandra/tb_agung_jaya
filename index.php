@@ -143,10 +143,7 @@ require_once __DIR__ . '/includes/header.php';
                     <div class="produk-card">
                         <div class="img-wrap">
                             <a href="produk.php?slug=<?= $p['slug'] ?>">
-                                <img src="<?= $p['gambar_utama']
-                                    ? UPLOAD_URL . $p['gambar_utama']
-                                    : 'https://via.placeholder.com/300x200?text=' . urlencode($p['nama'])
-                                ?>" alt="<?= bersihkan($p['nama']) ?>" loading="lazy">
+                                <img src="<?= urlGambar($p['gambar_utama']) ?>" alt="<?= bersihkan($p['nama']) ?>" loading="lazy">
                             </a>
                             <?php if ($p['status'] === 'habis'): ?>
                                 <span class="badge-stok-habis">Stok Habis</span>

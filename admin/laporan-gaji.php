@@ -74,7 +74,7 @@ if ($isSlip) {
                 <div>
                     <h4 class="fw-800 text-warning mb-0" style="color: #d97706 !important;"><?= APP_NAME ?></h4>
                     <div class="small text-muted">TB Agung Jaya — Bahan Bangunan & Alat Konstruksi</div>
-                    <div class="small text-muted">Telp: <?= APP_PHONE ?> | Bangkalan, Jawa Timur</div>
+                    <div class="small text-muted">Telp: <?= APP_PHONE ?> | Ngrambe, Ngawi, Jawa Timur</div>
                 </div>
                 <div class="text-end">
                     <h5 class="fw-800 mb-0">SLIP GAJI KARYAWAN</h5>
@@ -254,7 +254,7 @@ foreach ($rekapGaji as $rg) {
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="<?= APP_URL ?>/assets/css/style.css">
+    <link rel="stylesheet" href="<?= APP_URL ?>/assets/css/style.css?v=<?= @filemtime(__DIR__ . '/../assets/css/style.css') ?>">
 </head>
 <body>
 <?php include __DIR__ . '/includes/sidebar.php'; ?>
